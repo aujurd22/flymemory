@@ -257,6 +257,50 @@ def audit_entry(client, source_turns, entry):
     return bool(d.get("supported")), "; ".join(d.get("unsupported_claims", [])[:2])
 
 
+def _certificate_tokens(text):
+    """Protected facts in a merge: numbers, dates, URLs, paths, backticked spans."""
+    raw = text or ""
+    dates = set(re.findall(r"\d{4}[-/]\d{1,2}[-/]\d{1,2}", raw))
+    urls = set(re.findall(r"https?://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+", raw))
+    paths = set(re.findall(r"[A-Za-z]:\\[A-Za-z0-9_.\-\\]+|/(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+", raw))
+    codes = set(re.findall(r"`([^`]+)`", raw))
+    numbers = set(re.findall(r"\d+(?:\.\d+)?", raw))
+    return dates, urls, paths, codes, numbers
+
+
+def merge_certificate(originals, merged, max_ratio=0.98):
+    """Cheap preservation certificate for a model-written merge.
+
+    A merge must not silently drop concrete facts: numbers, dates, URLs, paths and
+    backticked identifiers from the originals have to survive in the merged text,
+    and the merged text may not be longer than the originals combined (beyond a
+    small connective allowance). Returns (ok, reason).
+    """
+    merged = (merged or "").strip()
+    if not merged:
+        return False, "empty merged text"
+    texts = [t or "" for t in originals]
+    dates, urls, paths, codes, numbers = set(), set(), set(), set(), set()
+    for text in texts:
+        d, u, p, c, n = _certificate_tokens(text)
+        dates |= d; urls |= u; paths |= p; codes |= c; numbers |= n
+    missing = []
+    for group_name, group in (("date", dates), ("url", urls), ("path", paths),
+                              ("code", codes), ("number", numbers)):
+        for token in sorted(group):
+            needle = token if group_name in ("url", "path", "code", "date") else token
+            if needle not in merged:
+                missing.append(f"{group_name}:{token}")
+    if missing:
+        return False, "missing " + ", ".join(missing[:4])
+    source_len = sum(len(t) for t in texts)
+    if source_len and len(merged) > max(source_len * max_ratio, source_len + 20):
+        return False, f"merged too long ({len(merged)} > {source_len})"
+    return True, "ok"
+
+
+
+
 def merge_pass(url=None, limit=8, min_sim=0.80, apply=False, chat=None, pool=2000):
     """Ask the model which near-duplicate pairs are actually one fact.
 
@@ -310,12 +354,18 @@ def merge_pass(url=None, limit=8, min_sim=0.80, apply=False, chat=None, pool=200
             print(f"  [skip] #{pair['a_id']}~#{pair['b_id']}: same but no merged text",
                   flush=True)
             continue
+        ok_cert, why_cert = merge_certificate(
+            [pair.get("a_text", ""), pair.get("b_text", "")], merged_text)
+        if not ok_cert:
+            print(f"  [REJECT-CERT] #{pair['a_id']}~#{pair['b_id']}: {why_cert}", flush=True)
+            continue
         print(f"  [MERGE] #{pair['a_id']} + #{pair['b_id']} -> {merged_text[:90]}", flush=True)
         merged_count += 1
         if not apply:
             continue
         written = mcp_call(url, "flymemory_remember",
-                           {"text": merged_text, "tags": "dream,merged", "source": "model"})
+                           {"text": merged_text, "tags": "dream,merged", "source": "model",
+                            "chunk": False})
         match = re.search(r"#(\d+)", str(written))
         if not match:
             print(f"    -> write failed: {str(written)[:80]}", flush=True)
@@ -379,6 +429,10 @@ def cluster_pass(url=None, limit=5, min_sim=0.82, apply=False, pool=4000):
         if not merged_text:
             print("  [skip] cluster %s: same but no merged text" % (ids,), flush=True)
             continue
+        ok_cert, why_cert = merge_certificate(texts, merged_text)
+        if not ok_cert:
+            print("  [REJECT-CERT] cluster %s: %s" % (ids, why_cert), flush=True)
+            continue
         print("  [CLUSTER %d] %s -> %s" % (len(ids),
               ", ".join("#%s" % i for i in ids), merged_text[:80]), flush=True)
         merged_count += 1
@@ -386,7 +440,7 @@ def cluster_pass(url=None, limit=5, min_sim=0.82, apply=False, pool=4000):
             continue
         written = mcp_call(url, "flymemory_remember",
                            {"text": merged_text, "tags": "dream,merged,cluster",
-                            "source": "model"})
+                            "source": "model", "chunk": False})
         match = re.search(r"#(\d+)", str(written))
         if not match:
             print("    -> write failed: %s" % str(written)[:80], flush=True)
