@@ -170,37 +170,9 @@ created before provenance tagging show app=legacy.
 def flymemory_remember(text: str, tags: str = "",
                        compartment: str = "", state_key: str = "",
                        state_value: str = "", app: str = "",
+                       chunk: bool = True,
                        ctx: Context = None) -> str:
-    """Store an important finding or decision.
-
-    Auto-dedup: if semantically similar to an existing memory,
-    strengthens/merges instead of creating a duplicate.
-
-    FORM RULE (P-M5T): entries must be DECLARATIVE third-person factual
-    statements ("The user's favourite editor is Zed"). Never store
-    question-answer transcripts, bracketed meta notes, or "[Correction
-    note]" shells -- answer models refuse to use them (measured: 2.6-5%
-    usage vs 100% for declarative form). Corrections of earlier wrong
-    answers: store the correct fact as a plain statement; the dedup and
-    merge path will attach it to the evidence.
-
-    LESSON RULE (P-LESSON): pitfall/lesson entries MUST (a) start with
-    their TRIGGER WORDS -- the environment/tool names whose presence
-    should recall them ("PowerShell/Git Bash: inline quoting breaks --
-    write a script file instead"), because the lexical channel is the
-    situational trigger; (b) use compartment="lessons" so the hook's
-    fixed lesson channel can inject them on every message.
-    Args:
-        text: The text to remember
-        tags: Optional comma-separated tags
-        compartment: Optional semantic-domain partition (stored as
-            "comp:<name>" tag); recall with the same compartment to scope
-        state_key: Optional entity-state key (e.g. 'user.phone'); remembering
-            with the same key mechanically supersedes the older active entry
-        state_value: The current value for state_key
-        app: Optional source app name (e.g. 'qoder'); defaults to the ?app=
-            query parameter of the MCP URL, then 'unknown'
-    """
+    """Store a durable fact (declarative, third-person). Use state_key/state_value for current-value facts; chunk=False keeps a long composed note as one entry. Lessons: compartment='lessons' and start with trigger words. Never store credentials."""
     with _mem_lock:
         mem = get_memory()
         app_name = _resolve_app(app, ctx)
@@ -208,7 +180,22 @@ def flymemory_remember(text: str, tags: str = "",
         app_tag = f"app:{app_name}"
         if app_tag not in tag_list:
             tag_list.append(app_tag)
-        result = mem.remember_text(text, tags=tag_list, source="model",
+        if not chunk:
+            # One entry, whole text: a daily playbook or any deliberately composed
+            # finding must not be shredded into one entry per sentence.
+            single = mem.remember(text, tags=tag_list, source="model",
+                                  compartment=compartment or None,
+                                  state_key=state_key or None,
+                                  state_value=state_value or None)
+            ids = single.get("memory_ids") or (
+                [single["memory_id"]] if single.get("memory_id") is not None else [])
+            result = {"action": single.get("action", "new"),
+                      "counts": single.get("counts") or {"new": 1},
+                      "memory_ids": ids,
+                      "reason": single.get("reason", ""),
+                      "novelty": single.get("novelty", 0.0)}
+        else:
+            result = mem.remember_text(text, tags=tag_list, source="model",
                                    compartment=compartment or None,
                                    state_key=state_key or None,
                                    state_value=state_value or None)
@@ -234,36 +221,7 @@ def flymemory_remember(text: str, tags: str = "",
 def flymemory_recall(query: str, top_k: int = 5,
                      include_superseded: bool = False,
                      compartment: str = "") -> str:
-    """Hybrid recall: dense (semantic) ranking and IDF lexical ranking fused
-    with reciprocal-rank fusion; superseded (outdated) entries are excluded
-    unless include_superseded=True — use it for history questions like
-    "did I ever use X?".
-
-    Query-length rule (production degradation knee, P70-b): queries under
-    ~10 tokens cannot reliably retrieve their target; above ~25 tokens
-    they can. If a short query returns nothing relevant, rephrase with
-    more context rather than concluding the memory does not exist.
-
-    Aggregation/multi-session questions ("how many times...", totals):
-    single-shot top-5 structurally under-collects evidence. Measured
-    protocol (strict 6% -> 16%, P-ANSWER): collect wide (top-30), then
-    extract atomic facts from EACH entry VERBATIM (no inference), then
-    answer from the fact list only. Two-hop questions ("my manager's
-    spouse's employer"): extract relation triples UNFILTERED from the
-    pool -- relevance filtering deletes the second-hop evidence
-    (P-COMBO: unfiltered 100% vs filtered 75%).
-
-    Args:
-        query: The query text (can be partial/incomplete)
-        top_k: Number of memories to return
-        include_superseded: include entries marked as superseded
-        compartment: optional semantic-domain partition to scope recall;
-            pitfall/lesson entries belong in compartment="lessons" (the
-            hook injects a fixed top-2 of that compartment on every
-            message)
-    Returns:
-        Relevant memories with ids, scores, age and provenance stamps
-    """
+    """Hybrid semantic+lexical search over active memories. Superseded entries appear for history questions. Returns ranked (id, sim, score); use recall_block/recall_index for budgeted or full reads."""
     with _mem_lock:
         mem = get_memory()
         results = mem.recall(query, top_k=top_k,
@@ -299,7 +257,7 @@ def _age_str(ts: float) -> str:
 
 @mcp.tool()
 def flymemory_stats() -> str:
-    """Get memory system statistics."""
+    """Library statistics."""
     with _mem_lock:
         mem = get_memory()
         if mem.size == 0:
@@ -322,15 +280,7 @@ def flymemory_stats() -> str:
 
 @mcp.tool()
 def flymemory_cleanup(min_retention: float = 0.1, protect_model_stored: bool = True) -> str:
-    """Directed forgetting: remove memories whose retention decayed below the
-    threshold. With protect_model_stored=True (default), model/import-stored
-    entries are only pruned below min_retention/3 — forgetting targets unjudged
-    hook chatter, not judged knowledge.
-
-    Args:
-        min_retention: Minimum decay weight to keep (default 0.1)
-        protect_model_stored: shield model/import-stored entries (3x lower prune threshold)
-    """
+    """Remove fully decayed memories below min_retention; protect model-stored entries by default."""
     with _mem_lock:
         mem = get_memory()
         removed = mem.decay_cleanup(min_retention, protect_model_stored=protect_model_stored)
@@ -340,13 +290,7 @@ def flymemory_cleanup(min_retention: float = 0.1, protect_model_stored: bool = T
 
 @mcp.tool()
 def flymemory_forget(memory_id: int) -> str:
-    """Targeted forgetting: hard-delete one memory by id.
-
-    For entries that are WRONG (not merely outdated — use flymemory_supersede
-    for replaced-but-true history). The judgment is made by the calling model.
-    Args:
-        memory_id: id of the memory to delete (from recall results)
-    """
+    """Permanently delete one entry by memory_id."""
     with _mem_lock:
         mem = get_memory()
         text = mem.forget(memory_id)
@@ -358,15 +302,7 @@ def flymemory_forget(memory_id: int) -> str:
 
 @mcp.tool()
 def flymemory_supersede(old_memory_id: int, new_memory_id: int) -> str:
-    """Mark an outdated memory as superseded by a newer one.
-
-    判断由调用方模型做出：当新结论取代了召回列表中的某条旧状态时调用本工具，
-    被取代的旧条目此后不再出现在默认召回中。
-
-    Args:
-        old_memory_id: 被取代的旧条目 id（从召回结果的 [#id] 取）
-        new_memory_id: 取代它的新条目 id（通常是刚 remember 返回的 id）
-    """
+    """Retire old_memory_id as replaced by new_memory_id (keeps history, hides old from default recall)."""
     with _mem_lock:
         mem = get_memory()
         ok, reason = mem.supersede(old_memory_id, new_memory_id)
@@ -378,14 +314,7 @@ def flymemory_supersede(old_memory_id: int, new_memory_id: int) -> str:
 
 @mcp.tool()
 def flymemory_session_pack(minutes: float = 180) -> str:
-    """Compression-recovery pack: the recent working trail plus the newest
-    model-stored conclusions, chronological. Injected by the SessionStart
-    (compact) hook right after the host compresses a conversation; also useful
-    manually after returning to a session.
-
-    Args:
-        minutes: how far back the trail reaches (default 180)
-    """
+    """Recent-session pack: entries from the last N minutes (default 180)."""
     with _mem_lock:
         mem = get_memory()
         pack = mem.session_pack(minutes=minutes)
@@ -394,18 +323,7 @@ def flymemory_session_pack(minutes: float = 180) -> str:
 @mcp.tool()
 def flymemory_consolidate(memory_ids: list, conclusion: str, app: str = "",
                           ctx: Context = None) -> str:
-    """Consolidate several related memories into ONE higher-order conclusion.
-
-    The judgment (which ids belong together, what the conclusion says) belongs
-    to the calling model. Mechanics: creates a new model-stored entry carrying
-    evidence_ids linking back to the raw entries — raw entries are KEPT as
-    evidence (never deleted), so consolidation adds abstraction without
-    destroying history.
-
-    Args:
-        memory_ids: ids of the related memories being consolidated (>= 2)
-        conclusion: the higher-order conclusion text
-    """
+    """Merge several memory ids into one conclusion; keeps evidence_ids linking to source entries."""
     with _mem_lock:
         mem = get_memory()
         app_name = _resolve_app(app, ctx)
@@ -442,10 +360,7 @@ def flymemory_consolidate(memory_ids: list, conclusion: str, app: str = "",
 
 @mcp.tool()
 def flymemory_find_conflicts(min_sim: float = 0.92, limit: int = 20) -> str:
-    """Candidate contradictions: memory pairs with near-identical semantics
-    but DIFFERENT text -- same slot, possibly conflicting values. Returns
-    candidates only; YOU decide per pair: supersede (real contradiction) or
-    merge (duplicate). Mechanical candidates, no LLM on this server."""
+    """List high-similarity active pairs with different text; caller decides supersede or merge."""
     with _mem_lock:
         mem = get_memory()
         pairs = mem.find_contradiction_candidates(min_sim=min_sim, limit=limit)
@@ -460,10 +375,7 @@ def flymemory_find_conflicts(min_sim: float = 0.92, limit: int = 20) -> str:
 
 @mcp.tool()
 def flymemory_insights(decay_threshold: float = 0.5, limit: int = 10) -> str:
-    """Proactive insight triggers: candidate contradictions + high-value
-    (model/import) entries whose decay weight is falling below the threshold
-    ("will fade soon unless rehearsed"). Call periodically or when the user
-    asks what needs attention."""
+    """High-value entries whose decay weight is falling; candidates to rehearse or keep."""
     with _mem_lock:
         mem = get_memory()
         parts = []
@@ -483,10 +395,7 @@ def flymemory_insights(decay_threshold: float = 0.5, limit: int = 10) -> str:
 @mcp.tool()
 def flymemory_recall_index(query: str, top_k: int = 10,
                             compartment: str = "") -> str:
-    """Progressive disclosure, layer 1: compact index of matching
-    memories (one line each: id + score + age + first 50 chars). Cheap.
-    If an entry looks relevant, fetch its full text with
-    flymemory_get_memory."""
+    """Cheap pointer index (ids, scores, snippets); fetch full text with get_memory."""
     with _mem_lock:
         mem = get_memory()
         results = mem.recall(query, top_k=top_k,
@@ -503,11 +412,7 @@ def flymemory_recall_index(query: str, top_k: int = 10,
 @mcp.tool()
 def flymemory_digest(buckets: int = 8, per_bucket: int = 12,
                      recent_days: float = 0.0) -> str:
-    """A compact topic-bucketed digest of the live library, as JSON.
-
-    The input a daily reorganization can actually afford: 8 buckets x 12 entries
-    instead of 17k rows. Buckets come from the topic tag, else the app.
-    """
+    """Compact topic-bucketed JSON digest for a macro review."""
     with _mem_lock:
         if _mem is None:
             return "[]"
@@ -520,13 +425,7 @@ def flymemory_digest(buckets: int = 8, per_bucket: int = 12,
 def flymemory_clusters(min_sim: float = 0.86, limit: int = 10, min_size: int = 3,
                        max_size: int = 8, pool_limit: int = 0,
                        offset: int = 0) -> str:
-    """Groups of 3+ entries that all state one fact, as JSON.
-
-    Pairwise merging cannot converge when a single fact was written down five times
-    in five different sessions: it merges two, then two more, and the rest scatter.
-    Clusters (connected components over the near-duplicate graph) let one model call
-    fold the whole group into one entry.
-    """
+    """JSON groups of 3+ live entries that look like one fact (candidates for a cluster merge)."""
     with _mem_lock:
         if _mem is None:
             return "[]"
@@ -538,12 +437,7 @@ def flymemory_clusters(min_sim: float = 0.86, limit: int = 10, min_size: int = 3
 
 @mcp.tool()
 def flymemory_vacuum(older_than_days: float = 30.0, apply: bool = False) -> str:
-    """Physically drop entries retired longer ago than `older_than_days`.
-
-    Superseding keeps history on purpose, but a retired entry still costs disk and
-    an embedding row. This is the only operation that shrinks the file; entries
-    retired inside the window are kept so a recent rollback stays possible.
-    """
+    """Permanently drop entries retired longer than older_than_days; apply=false only reports."""
     global _mem
     with _mem_lock:
         if _mem is None:
@@ -565,12 +459,7 @@ def flymemory_vacuum(older_than_days: float = 30.0, apply: bool = False) -> str:
 @mcp.tool()
 def flymemory_conflict_pairs(min_sim: float = 0.80, limit: int = 20,
                              pool_limit: int = 8000, offset: int = 0) -> str:
-    """Near-duplicate / contradiction pairs as JSON, for a merge pass.
-
-    The default 0.80 is empirical: on this 20k-entry library the highest cosine in
-    any 4,000-entry pool is 0.885, so the old 0.92 could never fire. At 0.80 there
-    are tens of pairs -- a size a model can actually review.
-    """
+    """JSON list of near-duplicate or contradiction pairs for a merge pass."""
     with _mem_lock:
         if _mem is None:
             return "[]"
@@ -582,14 +471,7 @@ def flymemory_conflict_pairs(min_sim: float = 0.80, limit: int = 20,
 @mcp.tool()
 def flymemory_organize(apply: bool = False, min_sim: float = 0.80,
                        limit: int = 40) -> str:
-    """One housekeeping pass: retire structurally stale entries, report the rest.
-
-    Dreaming only ever added entries; this is the garbage-collection half. Applied
-    automatically (apply=True): two live entries claiming the same state key -- the
-    newest wins -- and byte-identical texts under one app. Reported only: near
-    duplicates and contradictions, because deciding that two similar entries are
-    "the same fact" is a model judgment, and a wrong supersede hides evidence.
-    """
+    """Housekeeping: retire stale same-state versions and exact duplicates; near duplicates are only reported. apply=false shows the ledger."""
     with _mem_lock:
         if _mem is None:
             return "[NO-STORE] service is not ready"
@@ -613,12 +495,7 @@ def flymemory_organize(apply: bool = False, min_sim: float = 0.80,
 
 @mcp.tool()
 def flymemory_redact(memory_id: int) -> str:
-    """Scrub credentials from one entry in place, keeping its audit history.
-
-    Deleting the entry would erase the record that something was known and when it
-    was withdrawn. Redaction keeps the entry, its timestamps and its lineage, and
-    replaces only the secret-shaped spans with [REDACTED].
-    """
+    """Scrub credentials from one entry in place while keeping the audit trail."""
     with _mem_lock:
         if _mem is None:
             return "[NO-STORE] service is not ready"
@@ -630,12 +507,7 @@ def flymemory_redact(memory_id: int) -> str:
 
 @mcp.tool()
 def flymemory_wiki(query: str = "", limit: int = 40, compartment: str = "") -> str:
-    """A navigable "current truth" page built from the live entries.
-
-    The knowledge-representation layer: entity state first, then topic groups, then
-    the most-used recent memories. Derived, never authoritative -- every line links
-    back to the entry id that backs it.
-    """
+    """Render the live store as a current-truth page (entity state, topic groups, recent/popular)."""
     with _mem_lock:
         if _mem is None:
             return "[NO-STORE] service is not ready"
@@ -693,21 +565,10 @@ def flymemory_recall_block(query: str, budget_chars: int = 6000,
                            include_parents: bool = True,
                            parent_share: float = 0.4,
                            parent_window_s: float = 300.0,
-                           parent_max_entries: int = 20) -> str:
-    """Budget-aware recall, optionally with the capture batches the hits came from.
-
-    Two measurements drive this shape:
-
-    * score is monotone in how much history reaches the reader (top-5 40.0%,
-      top-50 56.7%), so the budget -- not a count -- is the knob;
-    * adding the *sessions* that the hits came from lifted multi-session questions
-      by 13.4pp while single-session recall moved -1.9pp, and stacking that with
-      extract-then-compute answering reached 69.2% at ~1.9k tokens per answer
-      (docs/COMPARISON.md). So parents ride alongside the hits, on their own share
-      of the budget, and never replace them.
-
-    The first line carries the best similarity so a caller can gate weak matches.
-    """
+                           parent_max_entries: int = 20,
+                           include_lineage: bool = True,
+                           lineage_share: float = 0.2) -> str:
+    """Budget-aware recall: top hits + supersession history + capture batches, packed to budget_chars. First line is top_sim. include_parents/include_lineage control the extra sections."""
     from recall_block import pack, group_by_batch, app_tag
     with _mem_lock:
         mem = get_memory()
@@ -715,7 +576,36 @@ def flymemory_recall_block(query: str, budget_chars: int = 6000,
         if not results:
             return "top_sim=0.00\nNo matching memories."
         best = results[0][1]
-        fine_budget = int(budget_chars * (1.0 - parent_share)) if include_parents else budget_chars
+        used_ids = {entry.memory_id for entry, _sim, _eff in results}
+        lineage_entries = []
+        if include_lineage:
+            reverse = {}
+            for m in mem.memories:
+                if m.superseded_by is not None:
+                    reverse.setdefault(m.superseded_by, []).append(m)
+            seen_lineage = set()
+            for entry, _sim, _eff in results:
+                if entry.memory_id not in reverse:
+                    continue
+                chain = mem.lineage(entry.memory_id) if hasattr(mem, "lineage") else []
+                for old in chain[:-1]:
+                    if old.memory_id in used_ids or old.memory_id in seen_lineage:
+                        continue
+                    seen_lineage.add(old.memory_id)
+                    stamp = time.strftime(
+                        "%Y-%m-%d",
+                        time.localtime(old.valid_from or old.timestamp or 0.0))
+                    label = (f"[history #{old.memory_id} | {stamp} | "
+                             f"replaced by #{entry.memory_id}]")
+                    lineage_entries.append((label, old.text))
+        has_lineage = bool(lineage_entries)
+        if include_parents:
+            parent_budget = int(budget_chars * parent_share)
+            reserve = parent_share + (lineage_share if has_lineage else 0.0)
+            fine_budget = int(budget_chars * max(0.1, 1.0 - reserve))
+        else:
+            parent_budget = 0
+            fine_budget = budget_chars - (int(budget_chars * lineage_share) if has_lineage else 0)
         entries = []
         for entry, sim, _eff in results:
             label = (f"[#{entry.memory_id} | {sim:.2f} | app={_app_of(entry)} | "
@@ -724,11 +614,17 @@ def flymemory_recall_block(query: str, budget_chars: int = 6000,
         block, stats = pack(entries, budget_chars=max(400, fine_budget),
                             per_entry_chars=per_entry_chars)
         parts = [f"top_sim={best:.2f}", block]
+        if has_lineage:
+            hist_block, _ = pack(
+                lineage_entries,
+                budget_chars=max(200, int(budget_chars * lineage_share)),
+                per_entry_chars=240,
+                header="[lifecycle: {taken} earlier states, {used} chars]")
+            parts.append(hist_block)
         if include_parents:
             window = max(1.0, float(parent_window_s))
             batches = group_by_batch([(e, s) for e, s, _ in results],
                                     window_s=window)
-            parent_budget = int(budget_chars * parent_share)
             for key, _sim in batches:
                 # A single 5-minute window often holds one entry on a quiet day, so
                 # widen until the batch has something to show (bounded cascade).
@@ -752,8 +648,7 @@ def flymemory_recall_block(query: str, budget_chars: int = 6000,
 
 @mcp.tool()
 def flymemory_get_memory(memory_id: int) -> str:
-    """Progressive disclosure, layer 2: full text + metadata of one
-    memory (use after flymemory_recall_index flags it as relevant)."""
+    """Full text and metadata of one memory_id."""
     with _mem_lock:
         mem = get_memory()
         for m in mem.memories:
@@ -768,9 +663,7 @@ def flymemory_get_memory(memory_id: int) -> str:
 
 @mcp.tool()
 def flymemory_state_lookup(state_key: str) -> str:
-    """V4 entity-state direct lookup: the CURRENT value for a state_key
-    (e.g. 'user.phone'). At most one active entry per key is guaranteed.
-    For history, use flymemory_state_history."""
+    """Current entry for a state_key."""
     with _mem_lock:
         mem = get_memory()
         m = mem.state_lookup(state_key)
@@ -782,8 +675,7 @@ def flymemory_state_lookup(state_key: str) -> str:
 
 @mcp.tool()
 def flymemory_state_history(state_key: str) -> str:
-    """V4 entity-state history: ALL entries for a state_key in
-    chronological order (superseded states included, current last)."""
+    """All entries for a state_key, chronological (current last)."""
     with _mem_lock:
         mem = get_memory()
         hist = mem.state_history(state_key)
@@ -801,22 +693,7 @@ def flymemory_state_history(state_key: str) -> str:
 @mcp.tool()
 def flymemory_auto(context: str, response: str = "", app: str = "",
                    ctx: Context = None) -> str:
-    """Automatic memory management — call this every conversation turn.
-
-    Does two things in one call:
-    1. RECALL: searches for memories relevant to the current context
-    2. STORE: stores this interaction if it's novel enough (dopamine gate)
-
-    This is the "always-on" memory tool. Call it at the start of every
-    conversation turn with the user's message as context, and optionally
-    the AI's response.
-
-    Args:
-        context: The user's message or current conversation context
-        response: Optional — the AI's response to store
-    Returns:
-        Combined recall results + storage confirmation
-    """
+    """Convenience auto-memory: append a short note about the given context; returns stored ids."""
     with _mem_lock:
         mem = get_memory()
         app_name = _resolve_app(app, ctx)

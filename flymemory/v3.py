@@ -909,6 +909,41 @@ class SmartMemory:
         out.sort(key=lambda m: m.valid_from or m.timestamp)
         return out
 
+    def lineage(self, memory_id: int, max_depth: int = 4,
+                max_entries: int = 6) -> List["MemoryEntry"]:
+        """Entries that this one replaced, oldest first, plus the entry itself.
+
+        Follows ``superseded_by`` backwards (new -> old). This is the audit trail
+        the store keeps: an active entry is the current state, its ancestors are
+        the historical states. Bounded so a long chain cannot flood a prompt.
+        """
+        by_id = {m.memory_id: m for m in self.memories}
+        if memory_id not in by_id:
+            return []
+        reverse = defaultdict(list)
+        for m in self.memories:
+            if m.superseded_by is not None:
+                reverse[m.superseded_by].append(m)
+        seen = {memory_id}
+        frontier = [memory_id]
+        ancestors = []
+        for _ in range(max(0, int(max_depth))):
+            nxt = []
+            for cur in frontier:
+                for old in reverse.get(cur, []):
+                    if old.memory_id in seen:
+                        continue
+                    seen.add(old.memory_id)
+                    ancestors.append(old)
+                    nxt.append(old.memory_id)
+            frontier = nxt
+            if not frontier:
+                break
+        ancestors.sort(key=lambda m: (m.valid_from or m.timestamp or 0.0,
+                                      m.memory_id or 0))
+        ordered = ancestors + [by_id[memory_id]]
+        return ordered[-max(1, int(max_entries)):]
+
     def recall(self, query: str, top_k: int = 5,
                include_superseded: Optional[bool] = None,
                two_stage: Optional[bool] = None,

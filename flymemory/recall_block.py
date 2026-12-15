@@ -9,12 +9,14 @@ Pure here so it can be tested without torch, the model, or the server.
 """
 
 
-def pack(entries, budget_chars=6000, per_entry_chars=600):
+def pack(entries, budget_chars=6000, per_entry_chars=600, header=None):
     """Lay out entries best-first until the budget is spent.
 
     `entries` is an iterable of (label, text): `label` already carries the id and
-    metadata line. Returns (block, stats) where stats holds how many entries were
-    packed, how many characters were used, and how many were left out.
+    metadata line. `header` defaults to ``[memory block: N entries, C chars]``;
+    pass a template with ``{taken}``/``{used}`` to label another section.
+    Returns (block, stats) where stats holds how many entries were packed, how
+    many characters were used, and how many were left out.
     """
     budget_chars = max(200, int(budget_chars))
     per_entry_chars = max(80, int(per_entry_chars))
@@ -31,9 +33,11 @@ def pack(entries, budget_chars=6000, per_entry_chars=600):
         blocks.append(piece)
         used += len(piece) + 2
         taken += 1
-    header = f"[memory block: {taken} entries, {used} chars]"
-    return "\n\n".join([header] + blocks), {"taken": taken, "used": used,
-                                            "skipped": total - taken}
+    if header is None:
+        header = "[memory block: {taken} entries, {used} chars]"
+    header_line = header.format(taken=taken, used=used, skipped=total - taken)
+    return "\n\n".join([header_line] + blocks), {"taken": taken, "used": used,
+                                                   "skipped": total - taken}
 
 
 def top_sim(line):
