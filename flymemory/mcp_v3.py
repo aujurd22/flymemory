@@ -567,15 +567,26 @@ def flymemory_recall_block(query: str, budget_chars: int = 6000,
                            parent_window_s: float = 300.0,
                            parent_max_entries: int = 20,
                            include_lineage: bool = True,
-                           lineage_share: float = 0.2) -> str:
+                           lineage_share: float = 0.2,
+                           diversity: float = 0.2,
+                           group_penalty: float = 0.1) -> str:
     """Budget-aware recall: top hits + supersession history + capture batches, packed to budget_chars. First line is top_sim. include_parents/include_lineage control the extra sections."""
-    from recall_block import pack, group_by_batch, app_tag
+    from recall_block import pack, group_by_batch, app_tag, diverse_order, group_of
     with _mem_lock:
         mem = get_memory()
         results = mem.recall(query, top_k=max(1, min(int(top_k), 50)))
         if not results:
             return "top_sim=0.00\nNo matching memories."
         best = results[0][1]
+        if diversity or group_penalty:
+            sims = [float(sim) for _entry, sim, _eff in results]
+            embeddings = [getattr(entry, "embedding", None)
+                          for entry, _sim, _eff in results]
+            groups = [group_of(entry) for entry, _sim, _eff in results]
+            order = diverse_order(sims, embeddings, groups,
+                                  redundancy_penalty=diversity,
+                                  group_penalty=group_penalty)
+            results = [results[i] for i in order]
         used_ids = {entry.memory_id for entry, _sim, _eff in results}
         lineage_entries = []
         if include_lineage:
@@ -608,8 +619,10 @@ def flymemory_recall_block(query: str, budget_chars: int = 6000,
             fine_budget = budget_chars - (int(budget_chars * lineage_share) if has_lineage else 0)
         entries = []
         for entry, sim, _eff in results:
+            topic = group_of(entry)
+            extra = f" | group={topic[5:]}" if topic.startswith("comp:") else ""
             label = (f"[#{entry.memory_id} | {sim:.2f} | app={_app_of(entry)} | "
-                     f"{_age_str(entry.timestamp)}]")
+                     f"{_age_str(entry.timestamp)}{extra}]")
             entries.append((label, entry.text))
         block, stats = pack(entries, budget_chars=max(400, fine_budget),
                             per_entry_chars=per_entry_chars)

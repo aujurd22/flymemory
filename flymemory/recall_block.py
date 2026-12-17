@@ -79,3 +79,70 @@ def app_tag(entry):
         if isinstance(tag, str) and tag.startswith("app:"):
             return tag[4:]
     return ""
+
+def group_of(entry):
+    """The evidence group a hit belongs to: its comp: topic tag, else app:."""
+    for tag in getattr(entry, "tags", []) or []:
+        if isinstance(tag, str) and tag.startswith("comp:"):
+            return tag
+    for tag in getattr(entry, "tags", []) or []:
+        if isinstance(tag, str) and tag.startswith("app:"):
+            return tag
+    return ""
+
+
+def _cosine(a, b):
+    try:
+        dot = 0.0
+        na = 0.0
+        nb = 0.0
+        for x, y in zip(a, b):
+            x = float(x); y = float(y)
+            dot += x * y; na += x * x; nb += y * y
+        if na == 0.0 or nb == 0.0:
+            return 0.0
+        return dot / ((na ** 0.5) * (nb ** 0.5))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def diverse_order(sims, embeddings=None, groups=None,
+                  redundancy_penalty=0.2, group_penalty=0.1):
+    """Greedy complementary selection order (xMemory-inspired MMR style).
+
+    Flat top-k over agent memory tends to pick several near-duplicates. Starting
+    from the best hit, each next hit gets `sim - redundancy_penalty * max cosine
+    to already selected - group_penalty * times its group was already selected`.
+    Pure function; returns the original indices in chosen order.
+    """
+    n = len(sims)
+    remaining = list(range(n))
+    selected = []
+    group_counts = {}
+    while remaining:
+        best_idx = None
+        best_score = None
+        for i in remaining:
+            penalty = 0.0
+            if embeddings is not None and embeddings[i] is not None:
+                max_cos = 0.0
+                for j in selected:
+                    if embeddings[j] is not None:
+                        c = _cosine(embeddings[i], embeddings[j])
+                        if c > max_cos:
+                            max_cos = c
+                penalty += float(redundancy_penalty) * max_cos
+            g = groups[i] if groups is not None and i < len(groups) else ""
+            if g:
+                penalty += float(group_penalty) * group_counts.get(g, 0)
+            score = float(sims[i]) - penalty
+            if best_score is None or score > best_score:
+                best_score = score
+                best_idx = i
+        selected.append(best_idx)
+        remaining.remove(best_idx)
+        g = groups[best_idx] if groups is not None and best_idx < len(groups) else ""
+        if g:
+            group_counts[g] = group_counts.get(g, 0) + 1
+    return selected
+
