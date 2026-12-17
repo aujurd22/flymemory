@@ -1171,7 +1171,7 @@ class SmartMemory:
         return out
 
     def digest_buckets(self, buckets: int = 8, per_bucket: int = 12,
-                       recent_days: float = 0.0) -> List[Dict]:
+                       recent_days: float = 0.0, per_entry_chars: int = 140) -> List[Dict]:
         """Group the live library into a handful of topic buckets for a macro pass.
 
         A daily reorganization cannot read 17k entries; it needs a representative
@@ -1210,7 +1210,7 @@ class SmartMemory:
                 "entries": [{"id": m.memory_id,
                              "date": time.strftime("%Y-%m-%d", time.localtime(m.timestamp or 0.0)),
                              "uses": m.access_count or 0,
-                             "text": (m.text or "")[:140]} for m in entries],
+                             "text": (m.text or "")[:max(20, int(per_entry_chars))]} for m in entries],
             })
         return out
 

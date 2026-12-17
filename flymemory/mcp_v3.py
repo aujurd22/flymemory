@@ -47,9 +47,9 @@ except Exception:
 # numpy 已在上方顶层 import，OpenBLAS 已在主线程初始化；这里补齐 torch 一侧。
 import sentence_transformers  # noqa: F401  强制主线程导入 torch / transformers
 try:
-    from flymemory.v3 import SmartMemory, load, save, _get_model, _contains_credential  # noqa: F401
+    from flymemory.v3 import SmartMemory, load, save, _get_model, _contains_credential, _embed  # noqa: F401
 except ImportError:  # 无 PYTHONPATH、以脚本方式直接运行时
-    from v3 import SmartMemory, load, save, _get_model, _contains_credential  # noqa: F401
+    from v3 import SmartMemory, load, save, _get_model, _contains_credential, _embed  # noqa: F401
 
 DB_PATH = os.path.join(os.path.dirname(__file__), "flymemory_v3.pkl")
 
@@ -411,13 +411,14 @@ def flymemory_recall_index(query: str, top_k: int = 10,
 
 @mcp.tool()
 def flymemory_digest(buckets: int = 8, per_bucket: int = 12,
-                     recent_days: float = 0.0) -> str:
+                     recent_days: float = 0.0, per_entry_chars: int = 140) -> str:
     """Compact topic-bucketed JSON digest for a macro review."""
     with _mem_lock:
         if _mem is None:
             return "[]"
         data = _mem.digest_buckets(buckets=buckets, per_bucket=per_bucket,
-                                   recent_days=recent_days)
+                                   recent_days=recent_days,
+                                   per_entry_chars=per_entry_chars)
     return json.dumps(data, ensure_ascii=False)
 
 
@@ -569,9 +570,14 @@ def flymemory_recall_block(query: str, budget_chars: int = 6000,
                            include_lineage: bool = True,
                            lineage_share: float = 0.2,
                            diversity: float = 0.2,
-                           group_penalty: float = 0.1) -> str:
+                           group_penalty: float = 0.1,
+                           include_components: bool = True,
+                           components_share: float = 0.15,
+                           components_top_k: int = 6,
+                           components_min_sim: float = 0.4) -> str:
     """Budget-aware recall: top hits + supersession history + capture batches, packed to budget_chars. First line is top_sim. include_parents/include_lineage control the extra sections."""
-    from recall_block import pack, group_by_batch, app_tag, diverse_order, group_of
+    from recall_block import (pack, group_by_batch, app_tag, diverse_order, group_of,
+                              load_components, rank_components)
     with _mem_lock:
         mem = get_memory()
         results = mem.recall(query, top_k=max(1, min(int(top_k), 50)))
@@ -610,13 +616,40 @@ def flymemory_recall_block(query: str, budget_chars: int = 6000,
                              f"replaced by #{entry.memory_id}]")
                     lineage_entries.append((label, old.text))
         has_lineage = bool(lineage_entries)
+        component_entries = []
+        if include_components:
+            cdata = load_components(DB_PATH)
+            if cdata and cdata.get("components"):
+                try:
+                    q_emb = _embed(query)
+                    ranked = rank_components(
+                        q_emb, cdata["components"], top_k=components_top_k,
+                        min_sim=components_min_sim, redundancy_penalty=diversity,
+                        group_penalty=group_penalty)
+                    if ranked:
+                        top_comp_sim = ranked[0][0]
+                        ranked = [item for item in ranked
+                                  if item[0] >= max(components_min_sim, top_comp_sim - 0.2)]
+                    for sim, comp in ranked:
+                        ev = comp.get("evidence_ids") or []
+                        evs = ",".join("#%s" % i for i in ev[:4])
+                        label = ("[component | %.2f | group=%s%s]"
+                                 % (sim, comp.get("group") or "other",
+                                    " | evidence=" + evs if evs else ""))
+                        component_entries.append((label, comp.get("text", "")))
+                except Exception:
+                    component_entries = []
+        has_components = bool(component_entries)
         if include_parents:
             parent_budget = int(budget_chars * parent_share)
-            reserve = parent_share + (lineage_share if has_lineage else 0.0)
+            reserve = (parent_share + (lineage_share if has_lineage else 0.0)
+                       + (components_share if has_components else 0.0))
             fine_budget = int(budget_chars * max(0.1, 1.0 - reserve))
         else:
             parent_budget = 0
-            fine_budget = budget_chars - (int(budget_chars * lineage_share) if has_lineage else 0)
+            fine_budget = (budget_chars
+                           - (int(budget_chars * lineage_share) if has_lineage else 0)
+                           - (int(budget_chars * components_share) if has_components else 0))
         entries = []
         for entry, sim, _eff in results:
             topic = group_of(entry)
@@ -634,6 +667,13 @@ def flymemory_recall_block(query: str, budget_chars: int = 6000,
                 per_entry_chars=240,
                 header="[lifecycle: {taken} earlier states, {used} chars]")
             parts.append(hist_block)
+        if has_components:
+            comp_block, _ = pack(
+                component_entries,
+                budget_chars=max(200, int(budget_chars * components_share)),
+                per_entry_chars=240,
+                header="[components: {taken} derived facts, {used} chars]")
+            parts.append(comp_block)
         if include_parents:
             window = max(1.0, float(parent_window_s))
             batches = group_by_batch([(e, s) for e, s, _ in results],

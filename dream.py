@@ -175,6 +175,11 @@ def _free_endpoint_chat(system, user, max_tokens):
     return ""
 
 
+def llm_chat(system, user, max_tokens=900, model=None):
+    """Compatibility wrapper used by merge/cluster/components passes."""
+    return _free_endpoint_chat(system, user, max_tokens)
+
+
 def ds_chat(client, system, user, max_tokens=900):
     """Free endpoint when configured, otherwise the original DeepSeek client."""
     text = _free_endpoint_chat(system, user, max_tokens)
@@ -188,15 +193,26 @@ def ds_chat(client, system, user, max_tokens=900):
     return r.choices[0].message.content or ""
 
 
-def mcp_call(name, arguments):
-    """Call a tool on the running flymemory service over streamable-http."""
+def mcp_call(*args, **kwargs):
+    """Call a tool on the running flymemory service over streamable-http.
+
+    Accepts (name, arguments) or (url, name, arguments) for compatibility with
+    both the upstream call sites and the dsh passes.
+    """
+    if len(args) == 3:
+        url, name, arguments = args
+    elif len(args) == 2:
+        url, (name, arguments) = MCP_URL, args
+    else:
+        raise TypeError("mcp_call expects (name, arguments) or (url, name, arguments)")
+    url = url or MCP_URL
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                        "params": {"name": name, "arguments": arguments}})
     req = urllib.request.Request(
-        MCP_URL, data=body.encode(), method="POST",
+        url, data=body.encode(), method="POST",
         headers={"Content-Type": "application/json",
                  "Accept": "application/json, text/event-stream"})
-    with urllib.request.urlopen(req, timeout=60) as resp:
+    with urllib.request.urlopen(req, timeout=kwargs.get("timeout", 60)) as resp:
         payload = resp.read().decode("utf-8", "replace")
     for line in payload.splitlines():
         line = line.strip()
@@ -210,7 +226,6 @@ def mcp_call(name, arguments):
     result = d.get("result", {})
     content = result.get("content", [])
     return content[0].get("text", "") if content else json.dumps(result)[:200]
-
 
 def parse_array(raw):
     """Extract a JSON string array from raw output, with truncation repair.
@@ -550,6 +565,126 @@ def reorganize_pass(url=None, apply=False, buckets=8, per_bucket=12,
     return 0
 
 
+COMPONENTS_SYSTEM = """You extract atomic, reusable memory components from a topic bucket
+of an AI agent's long-term memory. Return ONLY JSON:
+{"components": [{"text": "...", "evidence_ids": [12, 34], "kind": "fact|constraint|update|attribute|relation|event"}]}
+Rules:
+- A component is ONE self-contained fact, preference, constraint, or update.
+- Cite at least one evidence id that is shown in the bucket; never invent ids.
+- Keep concrete numbers, dates, names, paths and decisions verbatim from the evidence.
+- Extract 0-4 components; skip small talk, questions without answers, and duplicates.
+- Write in the language of the entries.
+"""
+
+
+def components_pass(url, db_path=None, apply=False, buckets=6, per_bucket=8,
+                    per_entry_chars=400, target_path=""):
+    """Offline xMemory-style derivative: components + topic groups, linked to raw ids.
+
+    This never edits the memory library; it writes a sidecar JSON next to it. The
+    raw store stays the source of truth and rcb can rebuild this from scratch.
+    """
+    raw = mcp_call(url, "flymemory_digest", {
+        "buckets": int(buckets), "per_bucket": int(per_bucket),
+        "recent_days": 0.0, "per_entry_chars": int(per_entry_chars)})
+    try:
+        digest = json.loads(raw) if raw.strip().startswith("[") else []
+    except json.JSONDecodeError:
+        digest = []
+    if not digest:
+        print("components: empty digest", flush=True)
+        return 0
+    available = set()
+    for bucket in digest:
+        for e in bucket.get("entries", []):
+            try:
+                available.add(int(e.get("id")))
+            except (TypeError, ValueError):
+                pass
+    merged = {}
+    for bucket in digest:
+        name = str(bucket.get("bucket") or "other")
+        entries = bucket.get("entries") or []
+        if not entries:
+            continue
+        lines = []
+        for e in entries:
+            text = str(e.get("text") or "").replace("\n", " ")[:max(40, int(per_entry_chars))]
+            lines.append("[%s] %s" % (e.get("id"), text))
+        prompt = "Topic bucket: %s\n\nEntries:\n%s\n\nExtract components now." % (
+            name, "\n".join(lines))
+        answer = llm_chat(COMPONENTS_SYSTEM, prompt, max_tokens=1200) or ""
+        parsed, err = parse_decision(answer)
+        if err:
+            print("  [skip] bucket %s (%s)" % (name, err), flush=True)
+            continue
+        comps = parsed.get("components") or []
+        if not isinstance(comps, list):
+            continue
+        for comp in comps:
+            if not isinstance(comp, dict):
+                continue
+            text = str(comp.get("text") or "").strip()
+            if not text:
+                continue
+            ids = []
+            for x in (comp.get("evidence_ids") or []):
+                try:
+                    i = int(x)
+                except (TypeError, ValueError):
+                    continue
+                if i in available:
+                    ids.append(i)
+            if not ids:
+                print("  [skip] no valid evidence: " + text[:60], flush=True)
+                continue
+            kind = str(comp.get("kind") or "fact").strip()[:24] or "fact"
+            key = re.sub(r"\s+", " ", text).strip().lower()
+            if key in merged:
+                old = merged[key]
+                old["evidence_ids"] = sorted(set(old["evidence_ids"]) | set(ids))
+            else:
+                merged[key] = {"text": text, "evidence_ids": sorted(set(ids)),
+                               "group": name, "kind": kind}
+    components = list(merged.values())
+    groups = sorted({c["group"] for c in components})
+    print("components: %d components from %d bucket(s), %d group(s)" % (
+        len(components), len(digest), len(groups)), flush=True)
+    if not components:
+        return 0
+    if not apply:
+        for c in components[:5]:
+            print("  [%s] %s  <- %s" % (
+                c["group"], c["text"][:100],
+                ",".join("#%d" % i for i in c["evidence_ids"])), flush=True)
+        print("components: dry-run, nothing written", flush=True)
+        return 0
+    from flymemory.v3 import _embed
+    for c in components:
+        try:
+            c["embedding"] = [round(float(x), 6) for x in _embed(c["text"]).tolist()]
+        except Exception as e:
+            c["embedding"] = None
+            print("  [warn] embed failed: %s" % e, flush=True)
+    path = target_path or (os.path.splitext(os.path.abspath(db_path))[0] + ".components.json"
+                           if db_path else "")
+    if not path:
+        print("components: no --db / --components-path", flush=True)
+        return 1
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    data = {"version": 1, "built_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "library": os.path.abspath(db_path) if db_path else "",
+            "source_entries": len(available), "groups": groups,
+            "components": components}
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, ensure_ascii=False)
+    os.replace(tmp, path)
+    print("components: wrote %s (%d components)" % (path, len(components)), flush=True)
+    return 0
+
+
 def main():
     from flymemory.v3 import load  # read-only pkl access for the window
 
@@ -570,6 +705,14 @@ def main():
                     help="dream only entries tagged comp:<name> (default: "
                          "ungrouped entries without any comp: tag). Use "
                          "'all' to dream everything together")
+    ap.add_argument("--components", action="store_true",
+                    help="extract derived components/groups from the digest (dry-run)")
+    ap.add_argument("--components-apply", action="store_true",
+                    help="write the derived components sidecar next to the library")
+    ap.add_argument("--components-buckets", type=int, default=6)
+    ap.add_argument("--components-per-bucket", type=int, default=8)
+    ap.add_argument("--components-per-entry-chars", type=int, default=400)
+    ap.add_argument("--components-path", default="")
     args = ap.parse_args()
 
     if args.reorganize or args.reorganize_apply:
@@ -590,6 +733,12 @@ def main():
         print(mcp_call("flymemory_organize",
                        {"apply": bool(args.organize_apply)}), flush=True)
         print(flush=True)
+    if args.components or args.components_apply:
+        pkl = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           "flymemory", "flymemory_v3.pkl")
+        return components_pass(None, pkl, args.components_apply,
+                               args.components_buckets, args.components_per_bucket,
+                               args.components_per_entry_chars, args.components_path)
 
     here = os.path.dirname(os.path.abspath(__file__))
     # the RUNNING service owns flymemory/flymemory_v3.pkl; we only READ it

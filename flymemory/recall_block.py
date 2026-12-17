@@ -146,3 +146,67 @@ def diverse_order(sims, embeddings=None, groups=None,
             group_counts[g] = group_counts.get(g, 0) + 1
     return selected
 
+def components_path(db_path):
+    """Sidecar next to the library: derived components/groups, never the truth."""
+    import os
+    return os.path.splitext(str(db_path))[0] + ".components.json"
+
+
+def load_components(db_path):
+    """Load and lightly validate the derived components sidecar (None if absent)."""
+    import json
+    path = components_path(db_path)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    comps = data.get("components")
+    if not isinstance(comps, list):
+        return None
+    clean = []
+    for comp in comps:
+        if not isinstance(comp, dict):
+            continue
+        text = comp.get("text")
+        if not isinstance(text, str) or not text.strip():
+            continue
+        emb = comp.get("embedding")
+        if emb is not None and not isinstance(emb, list):
+            emb = None
+        clean.append({
+            "text": text.strip(),
+            "evidence_ids": comp.get("evidence_ids") or [],
+            "group": str(comp.get("group") or ""),
+            "kind": str(comp.get("kind") or "fact"),
+            "embedding": emb,
+        })
+    data["components"] = clean
+    return data
+
+
+def rank_components(query_embedding, components, top_k=6, min_sim=0.25,
+                    redundancy_penalty=0.2, group_penalty=0.1):
+    """Rank derived components by query similarity with complementary selection."""
+    if not components:
+        return []
+    sims, embs, groups = [], [], []
+    for comp in components:
+        emb = comp.get("embedding")
+        sims.append(_cosine(query_embedding, emb) if emb is not None else 0.0)
+        embs.append(emb)
+        groups.append(comp.get("group") or comp.get("kind") or "")
+    order = diverse_order(sims, embs, groups,
+                          redundancy_penalty=redundancy_penalty,
+                          group_penalty=group_penalty)
+    out = []
+    for idx in order:
+        if sims[idx] < min_sim:
+            continue
+        out.append((float(sims[idx]), components[idx]))
+        if len(out) >= max(1, int(top_k)):
+            break
+    return out
+
