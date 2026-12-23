@@ -155,9 +155,13 @@ def split_chunks(text: str, min_len: int = 10, max_len: int = 120) -> List[str]:
     messages un-splittable (measured 2026-09-19).
     """
     chunks: List[str] = []
+    # Protect thousands separators ("1,800", "10,000") from the comma split below:
+    # splitting "1," / "800" destroyed numeric facts and corrupted arithmetic.
+    _THOU = "\x00"
     for p in (p.strip() for p in re.split(r"(?<=[。！？；!?\n])\s*", text) if p.strip()):
         if len(p) > max_len:
             b = ""
+            p = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", _THOU, p)
             for s in re.split(r"(?<=[，,、：:])\s*", p):
                 if b and len(b) + len(s) > max_len:
                     chunks.append(b)
@@ -178,7 +182,7 @@ def split_chunks(text: str, min_len: int = 10, max_len: int = 120) -> List[str]:
             merged[-1] = f"{merged[-1]}{c}"
         else:
             merged.append(c)
-    return [c.strip() for c in merged if c.strip()]
+    return [c.strip().replace(_THOU, ",") for c in merged if c.strip()]
 
 
 _CRED_PATTERNS = ("ghp_", "github_pat_", "pypi-AgEI", "sk-ant-", "sk-proj-",
