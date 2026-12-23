@@ -355,6 +355,9 @@ def merge_pass(url=None, limit=8, min_sim=0.80, apply=False, chat=None, pool=200
 
     merged_count = 0
     for pair in pairs:
+        if any(pair.get(t, "A") != "A" for t in ("a_trust", "b_trust")):
+            print(f"  [skip-trust] #{pair['a_id']}~#{pair['b_id']} involves higher-trust memory", flush=True)
+            continue
         prompt = "A:\n" + str(pair.get("a_text", "")) + "\n\nB:\n" + str(pair.get("b_text", ""))
         decision, error = parse_decision(call(MERGE_SYSTEM, prompt, max_tokens=400))
         if error:
@@ -425,6 +428,9 @@ def cluster_pass(url=None, limit=5, min_sim=0.82, apply=False, pool=4000):
         ids = group.get("ids") or []
         texts = group.get("texts") or []
         if len(ids) < 3:
+            continue
+        if any(x != "A" for x in (group.get("trusts") or [])):
+            print("  [skip-trust] cluster %s involves higher-trust memory" % (ids,), flush=True)
             continue
         numbered = "\n".join("[%s] %s" % (i, t) for i, t in zip(ids, texts))
         answer = llm_chat(CLUSTER_SYSTEM, "ENTRIES:\n" + numbered, max_tokens=600)

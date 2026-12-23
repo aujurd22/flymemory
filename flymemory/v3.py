@@ -218,6 +218,34 @@ def _contains_credential(text: str) -> bool:
 # "model" -- SOURCE_WEIGHT depends on it)
 _SOURCE_RANK = {"auto": 0, "hook": 1, "import": 2, "model": 3}
 
+# MemKernel-inspired trust ring: U (user-asserted) > T (tool/auto/import) > A (assistant/model).
+# Source is the only actor label available in this local engine, so it is the default mapping;
+# explicit `trust` on an entry overrides it when present.
+_TRUST_RANK = {"A": 0, "T": 1, "U": 2}
+
+
+def trust_of_source(source: str) -> str:
+    if source == "hook":
+        return "U"
+    if source in ("auto", "import"):
+        return "T"
+    return "A"
+
+
+def trust_of_entry(entry) -> str:
+    explicit = getattr(entry, "trust", None)
+    if explicit in _TRUST_RANK:
+        return explicit
+    return trust_of_source(getattr(entry, "source", "model"))
+
+
+def _trust_rank_source(source: str) -> int:
+    return _TRUST_RANK[trust_of_source(source)]
+
+
+def _trust_rank_entry(entry) -> int:
+    return _TRUST_RANK[trust_of_entry(entry)]
+
 
 # ===== SmartMemory =====
 class SmartMemory:
@@ -624,6 +652,10 @@ class SmartMemory:
                     "novelty": 1.0 - best_sim, "memory_id": best_match.memory_id}
 
         if best_sim > merge_t:
+            if _trust_rank_source(source) < _trust_rank_entry(best_match):
+                return {"stored": False, "action": "rejected",
+                        "novelty": 1.0 - best_sim,
+                        "reason": "trust boundary: lower-trust entry cannot rewrite higher-trust entry"}
             # merge zone (merge_t < sim <= dup_t): ANY differing text is
             # treated as the newer statement and rewrites the entry in
             # place -- token-level newness is not enough here (single-digit
@@ -667,7 +699,7 @@ class SmartMemory:
             # import > hook > auto); creation timestamp and tags are preserved
             # (the age stamp reflects when the fact was first learned); response
             # refreshes only when the restatement provides one.
-            if _SOURCE_RANK.get(source, 0) >= _SOURCE_RANK.get(best_match.source, 0):
+            if _trust_rank_source(source) >= _trust_rank_entry(best_match):
                 best_match.source = source
             if response:
                 best_match.response = response
@@ -677,6 +709,14 @@ class SmartMemory:
                     "novelty": 1.0 - best_sim, "memory_id": best_match.memory_id}
 
         now = timestamp if timestamp is not None else time.time()
+        if state_key:
+            new_rank = _trust_rank_source(source)
+            if any(o.superseded_by is None and o.state_key == state_key
+                   and _trust_rank_entry(o) > new_rank for o in self.memories):
+                # lower-trust entry may be stored as an ordinary note, but cannot
+                # claim a state slot currently owned by a higher-trust fact
+                state_key = None
+                state_value = None
         all_tags = list(tags or [])
         if compartment:
             all_tags.append(f"comp:{compartment}")
@@ -696,7 +736,8 @@ class SmartMemory:
             for older in self.memories:
                 if (older.memory_id != entry.memory_id
                         and older.state_key == state_key
-                        and older.superseded_by is None):
+                        and older.superseded_by is None
+                        and _trust_rank_entry(older) <= _trust_rank_source(source)):
                     older.superseded_by = entry.memory_id
                     older.valid_to = now
                     self._unindex(older.memory_id)
@@ -748,10 +789,12 @@ class SmartMemory:
             group.sort(key=lambda m: (m.timestamp or 0.0, m.memory_id or 0), reverse=True)
             keep = group[0]
             for stale in group[1:]:
+                if apply:
+                    ok, _ = self.supersede(stale.memory_id, keep.memory_id)
+                    if not ok:
+                        continue
                 report["stale_state_ids"].append(stale.memory_id)
                 report["stale_states"] += 1
-                if apply:
-                    self.supersede(stale.memory_id, keep.memory_id)
 
         # 2. byte-identical texts
         seen: Dict[str, MemoryEntry] = {}
@@ -762,10 +805,12 @@ class SmartMemory:
             if not key:
                 continue
             if key in seen:
+                if apply:
+                    ok, _ = self.supersede(entry.memory_id, seen[key].memory_id)
+                    if not ok:
+                        continue
                 report["exact_dup_ids"].append(entry.memory_id)
                 report["exact_dups"] += 1
-                if apply:
-                    self.supersede(entry.memory_id, seen[key].memory_id)
             else:
                 seen[key] = entry
 
@@ -837,6 +882,10 @@ class SmartMemory:
             return False, f"old #{old_id} does not exist"
         if new_id not in by_id:
             return False, f"new #{new_id} does not exist"
+        if _trust_rank_entry(by_id[new_id]) < _trust_rank_entry(by_id[old_id]):
+            return False, (f"trust boundary: {trust_of_entry(by_id[new_id])} entry #{new_id} "
+                           f"cannot supersede higher-trust {trust_of_entry(by_id[old_id])} "
+                           f"entry #{old_id}")
         cur, seen = new_id, set()
         while cur is not None and cur not in seen:
             if cur == old_id:
@@ -1165,7 +1214,9 @@ class SmartMemory:
                     out.append({"a_id": a.memory_id, "b_id": b.memory_id,
                                 "sim": round(similarity, 3),
                                 "a_text": (a.text or "")[:120],
-                                "b_text": (b.text or "")[:120]})
+                                "b_text": (b.text or "")[:120],
+                                "a_trust": trust_of_entry(a),
+                                "b_trust": trust_of_entry(b)})
                     if len(out) >= limit:
                         return out
         return out
@@ -1281,6 +1332,7 @@ class SmartMemory:
                 "ids": ids,
                 "size": len(ids),
                 "texts": [(live[i].text or "")[:160] for i in members],
+                "trusts": [trust_of_entry(live[i]) for i in members],
                 "newest": max((live[i].timestamp or 0.0) for i in members),
             })
             if len(clusters) >= max(1, int(limit)):
