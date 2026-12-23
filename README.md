@@ -20,6 +20,8 @@ FlyMemory gives a coding agent a persistent, self-managed memory: every user mes
 
 - **Routed protocol v5 research (2026-12-23)**: full-500 combined result **409/500 = 81.80%** (Wilson 95% [78.18%, 84.94%]; +32 questions vs baseline; 496/500 measured + 4 baseline-PASS assumptions). Components: preference-mode 14/30→26/30 with text router 30 TP/0 FP; temporal event/date-table prompt 88/133→105/133 (McNemar p≈0.00022) and +3 on 39 temporal-router false-positive controls; independent abstention verifier gate abs 24/30→29/30 with 60/60 non-abs controls unchanged (0 losses). The combined protocol uses a separate verifier call; the plugin prompt now includes advice, near-match abstention, and temporal-table guidance. Full report: `mode_exp/P0_FINAL_REPORT.md` in the lab workspace.
 
+- **External check (LoCoMo10, frozen v5, 2026-12-23)**: stratified 100 QA, baseline v4 **62/100 = 62.0%** vs routed v5 **61/100 = 61.0%** (0 gains, 1 regression from a misrouted Cat5 adversarial question). The LongMemEval-S gain did not transfer to LoCoMo; the 81.8% routed figure is in-sample and should not be treated as a generalized score. LongMemEval-V2 small was not run (separate UI-trajectory harness/evaluators).
+
 ## FlyMemory in plain language
 
 **What problem does it solve?** AI assistants forget everything between

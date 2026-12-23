@@ -20,6 +20,8 @@ FlyMemory 给编码智能体一个持久、自管理的记忆:你的每条消息
 
 - **路由协议 v5 研究（2026-12-23）**：full-500 合并成绩 **409/500 = 81.80%**（Wilson 95% [78.18%, 84.94%]；比基线 +32 题；496/500 实测 + 4 道基线 PASS 假定）。组件：preference 专用模式 14/30→26/30（文本 router TP30/FP0）；temporal 事件/日期表协议 88/133→105/133（McNemar p≈0.00022），在 temporal-router 额外命中的 39 道非 temporal 对照上 30→33；独立 abstention verifier 门控 abs 24/30→29/30，同时 60/60 非 abs 对照不变（0 损失）。组合协议多一次 verifier 调用；插件 prompt 已加入建议类、近义目标拒答、日期表指导。完整报告见 lab workspace 的 `mode_exp/P0_FINAL_REPORT.md`。
 
+- **外部验证（LoCoMo10，冻结 v5，2026-12-23）**：分层 100 QA 下 baseline v4 **62/100 = 62.0%**，routed v5 **61/100 = 61.0%**（0 提升、1 回退：一道 Cat5 对抗题被误路由到 preference）。LongMemEval-S 上的增益没有迁移到 LoCoMo；81.8% 应按样本内结果对待，不能当作泛化成绩。LongMemEval-V2 small 未跑（需要单独的 UI 轨迹入库/评分适配）。
+
 ## 大白话版(一分钟)
 
 **它解决什么问题?** AI 助手在对话之间会全部忘光。FlyMemory 给它一个能留存的笔记本:你说的每句话自动记一行,下次开新对话时,相关笔记自动递回给 AI——带时间戳和出处。
