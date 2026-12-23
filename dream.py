@@ -272,6 +272,47 @@ def audit_entry(client, source_turns, entry):
     return bool(d.get("supported")), "; ".join(d.get("unsupported_claims", [])[:2])
 
 
+_PROV_LITERAL_RES = (
+    ("url", re.compile(r"https?://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+")),
+    ("path", re.compile(r"[A-Za-z]:\\[A-Za-z0-9_.\-\\]+|/(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+")),
+    ("ip", re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")),
+    ("version", re.compile(r"(?i)\bv\d+(?:\.\d+)+|\b\d+\.\d+\.\d+\b")),
+    ("error", re.compile(r"(?i)\b(?:E|ERR|ERROR|HTTP)[-_ ]?\d{3,4}\b|\b0x[0-9a-f]+\b")),
+)
+_PORT_WORD_RE = re.compile(r"(?i)(?:port|端口)\s*[:：]?\s*(\d{2,5})\b")
+_PORT_HOST_RE = re.compile(r"(?:[A-Za-z][A-Za-z0-9.-]*|\d{1,3}(?:\.\d{1,3}){3}):(\d{2,5})\b")
+_CODE_RE = re.compile(r"`([^`]+)`")
+
+
+def literal_provenance_tokens(text):
+    """Hard literals that must be traceable to a source: URL/path/IP/port/version/code/error."""
+    raw = text or ""
+    out = []
+    for kind, rx in _PROV_LITERAL_RES:
+        for value in sorted(set(rx.findall(raw))):
+            out.append((kind, value.rstrip(".,;:)]}")))
+    for value in sorted(set(_PORT_WORD_RE.findall(raw)) | set(_PORT_HOST_RE.findall(raw))):
+        out.append(("port", value))
+    for value in sorted(set(_CODE_RE.findall(raw))):
+        out.append(("code", value.strip()))
+    # de-duplicate while preserving order
+    seen = set(); result = []
+    for item in out:
+        if item[1] and item not in seen:
+            seen.add(item); result.append(item)
+    return result
+
+
+def literal_provenance_missing(generated, sources):
+    """Return hard literals in generated text absent from the cited source text(s)."""
+    source_text = "\n".join(str(s or "") for s in sources).lower()
+    missing = []
+    for kind, value in literal_provenance_tokens(generated):
+        if value.lower() not in source_text:
+            missing.append(f"{kind}:{value}")
+    return missing
+
+
 def _certificate_tokens(text):
     """Protected facts in a merge: numbers, dates, URLs, paths, backticked spans."""
     raw = text or ""
@@ -601,10 +642,13 @@ def components_pass(url, db_path=None, apply=False, buckets=6, per_bucket=8,
         print("components: empty digest", flush=True)
         return 0
     available = set()
+    source_texts = {}
     for bucket in digest:
         for e in bucket.get("entries", []):
             try:
-                available.add(int(e.get("id")))
+                mid = int(e.get("id"))
+                available.add(mid)
+                source_texts[mid] = str(e.get("text") or "")
             except (TypeError, ValueError):
                 pass
     merged = {}
@@ -643,6 +687,12 @@ def components_pass(url, db_path=None, apply=False, buckets=6, per_bucket=8,
                     ids.append(i)
             if not ids:
                 print("  [skip] no valid evidence: " + text[:60], flush=True)
+                continue
+            missing = literal_provenance_missing(
+                text, [source_texts.get(i, "") for i in ids])
+            if missing:
+                print("  [skip-provenance] " + text[:60] + " (" + ", ".join(missing[:3]) + ")",
+                      flush=True)
                 continue
             kind = str(comp.get("kind") or "fact").strip()[:24] or "fact"
             key = re.sub(r"\s+", " ", text).strip().lower()
@@ -813,6 +863,11 @@ def main():
         print(f"  [{'KEEP' if supported else 'DROP'}] {entry[:80]}"
               + (f"  ({note})" if not supported else ""), flush=True)
         if not supported:
+            continue
+        missing = literal_provenance_missing(entry, turns)
+        if missing:
+            print("  [DROP-PROVENANCE] " + entry[:80] + " (" + ", ".join(missing[:4]) + ")",
+                  flush=True)
             continue
         if args.dry_run:
             stored.append(entry)
