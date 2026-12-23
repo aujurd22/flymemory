@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文**
 
-*最后更新:2026-12-23 · LongMemEval-S full500 377/500=75.40%;引擎已同步 dsh-flymemory 1.9.17 — 信任边界 U>T>A、硬字面量溯源守卫、千分位 chunk 修复、recall_block 默认 top_k=50、更新后的日期/算术回答协议；LongMemEval-S pilot 38 题 76.3% → 86.8%（小样本，见说明）*
+*最后更新:2026-12-23 · LongMemEval-S full500 基线 377/500=75.40%,路由协议 v5 409/500=81.80%;引擎已同步 dsh-flymemory 1.9.18 — 信任边界 U>T>A、硬字面量溯源守卫、千分位 chunk 修复、recall_block 默认 top_k=50、更新后的日期/算术回答协议；LongMemEval-S pilot 38 题 76.3% → 86.8%（小样本，见说明）*
 
 **给个人 AI 智能体用的长期记忆层:混合检索(语义 + 词法 → RRF 融合,可选交叉编码器重排)+ 记忆状态机(supersede 谱系、带证据链的整合、幂律衰减、排练、定向遗忘)+ 由调用方模型驱动的判断 —— 服务器维护状态,调用方模型做决策。**
 
@@ -17,6 +17,8 @@ FlyMemory 给编码智能体一个持久、自管理的记忆:你的每条消息
 - **LongMemEval-S pilot(去重 38 题,同 `deepseek-v4.1-flash` reader 与官方 judge 模板)**:基线读取协议 **29/38 = 76.3%** → 优化后 **33/38 = 86.8%**(修正 6、回退 2;无记忆 9/38 = 23.7%)。优化读取使用更大 fine 预算(约 5.95k 字符)、top-50 候选、top 命中 ±2 chunk 邻窗、日期/算术回答规则;token 成本上升(含 extract/answer/judge 三次调用约 3.7k vs 2.5k prompt tokens/题)。这是小样本 pilot,不能和 MemKernel 的 500 题结果直接横比;仍有 5 个错题(两类计数/聚合、两类时间、一个历史状态检索)。原始行见 lab workspace 的 `../deepseek-harness/default-workspace/lme_memkernel_eval/RESULTS.md`。
 
 - **LongMemEval-S full-500（同 v4 协议，2026-12-23）**：**377/500 = 75.40%**（Wilson 95% [71.44%, 78.97%]；5 能力 macro 76.94%；原始 6 类型 macro 75.91%）。single-session-user 97.1%、single-session-assistant 91.1%、knowledge-update 89.7%、multi-session 64.7%、temporal-reasoning 66.2%、preference 46.7%、abstention 80.0%。500/500 唯一 question_id、无模型错误；平均每题约 3,752 prompt + 148 completion tokens（extract/answer/judge 三次调用）。与 MemKernel 自报 full500 **67.80%** 同数据、同 reader（`deepseek-v4.1-flash`）、同官方 judge 模板，但本结果是未压缩外部存储 + 更大读取上下文下的准确率，**不能当作同等 128KB/同等 token 的对比**。合并原始预测见 lab workspace 的 `full500_v4/fly_v4_full500_merged.jsonl`。
+
+- **路由协议 v5 研究（2026-12-23）**：full-500 合并成绩 **409/500 = 81.80%**（Wilson 95% [78.18%, 84.94%]；比基线 +32 题；496/500 实测 + 4 道基线 PASS 假定）。组件：preference 专用模式 14/30→26/30（文本 router TP30/FP0）；temporal 事件/日期表协议 88/133→105/133（McNemar p≈0.00022），在 temporal-router 额外命中的 39 道非 temporal 对照上 30→33；独立 abstention verifier 门控 abs 24/30→29/30，同时 60/60 非 abs 对照不变（0 损失）。组合协议多一次 verifier 调用；插件 prompt 已加入建议类、近义目标拒答、日期表指导。完整报告见 lab workspace 的 `mode_exp/P0_FINAL_REPORT.md`。
 
 ## 大白话版(一分钟)
 
