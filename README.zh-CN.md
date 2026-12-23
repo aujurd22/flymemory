@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文**
 
-*最后更新:2026-12-23 · 引擎已同步 dsh-flymemory 1.9.17 — 信任边界 U>T>A、硬字面量溯源守卫、千分位 chunk 修复、recall_block 默认 top_k=50、更新后的日期/算术回答协议；LongMemEval-S pilot 38 题 76.3% → 86.8%（小样本，见说明）*
+*最后更新:2026-12-23 · LongMemEval-S full500 377/500=75.40%;引擎已同步 dsh-flymemory 1.9.17 — 信任边界 U>T>A、硬字面量溯源守卫、千分位 chunk 修复、recall_block 默认 top_k=50、更新后的日期/算术回答协议；LongMemEval-S pilot 38 题 76.3% → 86.8%（小样本，见说明）*
 
 **给个人 AI 智能体用的长期记忆层:混合检索(语义 + 词法 → RRF 融合,可选交叉编码器重排)+ 记忆状态机(supersede 谱系、带证据链的整合、幂律衰减、排练、定向遗忘)+ 由调用方模型驱动的判断 —— 服务器维护状态,调用方模型做决策。**
 
@@ -15,6 +15,8 @@ FlyMemory 给编码智能体一个持久、自管理的记忆:你的每条消息
 - **千分位数字修复**:`split_chunks` 不再拆坏千分位,`1,800 miles` 不再变成 `1,` + `800 miles` 导致计数/求和证据损坏(`tests/chunk_test.py`)。
 - **检索与回答协议**:`flymemory_recall_block` 默认候选池改为 top-50(仍按字符预算打包);插件 `EXTRACT_PROTOCOL` 现覆盖带日期的更新(`currently/latest` 用最新、`initially/first/used to` 用最早)、相对日期绑定(记忆里的 "today" 绑定该 session 日期)、严格条件计数、事实足够时直接计算、仅被问实体缺失时才说不确定。
 - **LongMemEval-S pilot(去重 38 题,同 `deepseek-v4.1-flash` reader 与官方 judge 模板)**:基线读取协议 **29/38 = 76.3%** → 优化后 **33/38 = 86.8%**(修正 6、回退 2;无记忆 9/38 = 23.7%)。优化读取使用更大 fine 预算(约 5.95k 字符)、top-50 候选、top 命中 ±2 chunk 邻窗、日期/算术回答规则;token 成本上升(含 extract/answer/judge 三次调用约 3.7k vs 2.5k prompt tokens/题)。这是小样本 pilot,不能和 MemKernel 的 500 题结果直接横比;仍有 5 个错题(两类计数/聚合、两类时间、一个历史状态检索)。原始行见 lab workspace 的 `../deepseek-harness/default-workspace/lme_memkernel_eval/RESULTS.md`。
+
+- **LongMemEval-S full-500（同 v4 协议，2026-12-23）**：**377/500 = 75.40%**（Wilson 95% [71.44%, 78.97%]；5 能力 macro 76.94%；原始 6 类型 macro 75.91%）。single-session-user 97.1%、single-session-assistant 91.1%、knowledge-update 89.7%、multi-session 64.7%、temporal-reasoning 66.2%、preference 46.7%、abstention 80.0%。500/500 唯一 question_id、无模型错误；平均每题约 3,752 prompt + 148 completion tokens（extract/answer/judge 三次调用）。与 MemKernel 自报 full500 **67.80%** 同数据、同 reader（`deepseek-v4.1-flash`）、同官方 judge 模板，但本结果是未压缩外部存储 + 更大读取上下文下的准确率，**不能当作同等 128KB/同等 token 的对比**。合并原始预测见 lab workspace 的 `full500_v4/fly_v4_full500_merged.jsonl`。
 
 ## 大白话版(一分钟)
 
