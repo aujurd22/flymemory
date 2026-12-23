@@ -2,11 +2,19 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-*Last updated: 2026-10-26 · v4.1 — lesson channel (never re-hit the same pitfall), aggregation protocol (16% vs 6%), state-key writes, CLI + rebuildable store, DSDH/DSH plugin (community), failure-boundary phase diagram*
+*Last updated: 2026-12-23 · engine synced through dsh-flymemory 1.9.17 — trust ring U>T>A, hard-literal provenance guard, thousands-separator chunk fix, recall_block top_k default 50, updated dated/arithmetic answer protocol; LongMemEval-S pilot 38q 76.3% → 86.8% (small sample, see notes)*
 
 **A long-term memory layer for personal AI agents: hybrid retrieval (dense + lexical → RRF, optional cross-encoder) + a memory state machine (supersede lineage, evidence-linked consolidation, power-law decay, rehearsal, directed forgetting) + model-driven judgment — the server maintains state, the calling model decides.**
 
 FlyMemory gives a coding agent a persistent, self-managed memory: every user message is captured by a hook, stored as per-sentence chunks, deduplicated, and recalled into later conversations with age and provenance stamps. Stale facts are not deleted — the calling model marks them *superseded*, so history stays queryable while current state stays clean.
+
+## Latest updates (2026-12-23)
+
+- **Trust boundary `U > T > A`**: hook/user-captured entries (U) cannot be silently rewritten, superseded, or lose a `state_key` to assistant/model notes (A); auto/import are T. `dream` merge/cluster skip pairs/groups involving higher-trust memories. Synthetic attack experiment: 3/3 succeeded before, 0/3 after, while legitimate user updates of model entries still pass (`tests/trust_ring_test.py`).
+- **Deterministic hard-literal provenance**: `dream` distillation and component extraction reject fabricated URLs, paths, IPs, ports, versions, error codes and backticked identifiers not present in their cited source (`tests/provenance_test.py`); merge certificates still check preservation of numbers/dates/URLs/paths.
+- **Chunking numeric fix**: `split_chunks` no longer splits thousands separators (`1,800 miles` used to become `1,` + `800 miles`, corrupting count/sum evidence) (`tests/chunk_test.py`).
+- **Retrieval + answer protocol**: `flymemory_recall_block` default candidate pool is now top-50 (still packed to its character budget); the plugin `EXTRACT_PROTOCOL` now handles dated updates (`currently/latest` vs `initially/first/used to`), relative-date binding ("today" inside a memory resolves to that session's date), condition-strict counting, arithmetic when enough facts exist, and abstention only when the asked entity is absent.
+- **LongMemEval-S pilot (n=38 unique questions, same `deepseek-v4.1-flash` reader + official judge templates as the MemKernel public harness)**: baseline read protocol **29/38 = 76.3%** → optimized **33/38 = 86.8%** (6 fixed, 2 regressed; no-memory 9/38 = 23.7%). The optimized read uses a larger fine block (~5.95k chars), top-50 candidates, ±2-chunk neighborhood context for the top hits, and dated/arithmetic answer rules; token cost rises (~3.7k vs ~2.5k prompt tokens per question across extract/answer/judge calls). This is a small pilot, not a direct comparison with MemKernel's 500-question result; five errors remain (two counting/aggregation, two temporal, one historical-state retrieval). Full rows: `../deepseek-harness/default-workspace/lme_memkernel_eval/RESULTS.md` in the lab workspace.
 
 ## FlyMemory in plain language
 

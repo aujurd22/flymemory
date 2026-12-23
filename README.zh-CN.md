@@ -2,11 +2,19 @@
 
 [English](README.md) | **简体中文**
 
-*最后更新:2026-10-03 · v4.0 — 通俗介绍、结果图表、聚合协议、dream(空闲时整合)已改为定时静默运行*
+*最后更新:2026-12-23 · 引擎已同步 dsh-flymemory 1.9.17 — 信任边界 U>T>A、硬字面量溯源守卫、千分位 chunk 修复、recall_block 默认 top_k=50、更新后的日期/算术回答协议；LongMemEval-S pilot 38 题 76.3% → 86.8%（小样本，见说明）*
 
 **给个人 AI 智能体用的长期记忆层:混合检索(语义 + 词法 → RRF 融合,可选交叉编码器重排)+ 记忆状态机(supersede 谱系、带证据链的整合、幂律衰减、排练、定向遗忘)+ 由调用方模型驱动的判断 —— 服务器维护状态,调用方模型做决策。**
 
 FlyMemory 给编码智能体一个持久、自管理的记忆:你的每条消息由钩子自动捕获,按句切分入库、去重,并在之后的对话中把相关记忆注入回来——带时间戳和出处。过时的事实不会被删除,而是由调用方模型标记为 *superseded(已被取代)*:历史随时可查,当前状态保持干净。
+
+## 最新更新(2026-12-23)
+
+- **信任边界 `U > T > A`**:用户/hook 捕获条目(U)不会被模型/助手条目(A)静默改写、直接 supersede 或抢占 `state_key`;auto/import 为 T。`dream` 的 merge/cluster 遇到包含高信任条目的候选对/组会跳过。合成攻击实验改动前 3/3 成功、改动后 0/3，而用户更新模型旧条目的合法路径仍通过(`tests/trust_ring_test.py`)。
+- **确定性字面量溯源**:`dream` 蒸馏与 component 抽取会拒绝 cited source 中不存在的伪造 URL、路径、IP、端口、版本号、错误码和反引号标识(`tests/provenance_test.py`);merge certificate 继续检查数字/日期/URL/路径是否被保留。
+- **千分位数字修复**:`split_chunks` 不再拆坏千分位,`1,800 miles` 不再变成 `1,` + `800 miles` 导致计数/求和证据损坏(`tests/chunk_test.py`)。
+- **检索与回答协议**:`flymemory_recall_block` 默认候选池改为 top-50(仍按字符预算打包);插件 `EXTRACT_PROTOCOL` 现覆盖带日期的更新(`currently/latest` 用最新、`initially/first/used to` 用最早)、相对日期绑定(记忆里的 "today" 绑定该 session 日期)、严格条件计数、事实足够时直接计算、仅被问实体缺失时才说不确定。
+- **LongMemEval-S pilot(去重 38 题,同 `deepseek-v4.1-flash` reader 与官方 judge 模板)**:基线读取协议 **29/38 = 76.3%** → 优化后 **33/38 = 86.8%**(修正 6、回退 2;无记忆 9/38 = 23.7%)。优化读取使用更大 fine 预算(约 5.95k 字符)、top-50 候选、top 命中 ±2 chunk 邻窗、日期/算术回答规则;token 成本上升(含 extract/answer/judge 三次调用约 3.7k vs 2.5k prompt tokens/题)。这是小样本 pilot,不能和 MemKernel 的 500 题结果直接横比;仍有 5 个错题(两类计数/聚合、两类时间、一个历史状态检索)。原始行见 lab workspace 的 `../deepseek-harness/default-workspace/lme_memkernel_eval/RESULTS.md`。
 
 ## 大白话版(一分钟)
 
