@@ -8,6 +8,10 @@
 
 FlyMemory gives a coding agent a persistent, self-managed memory: every user message is captured by a hook, stored as per-sentence chunks, deduplicated, and recalled into later conversations with age and provenance stamps. Stale facts are not deleted — the calling model marks them *superseded*, so history stays queryable while current state stays clean.
 
+## Latest updates (2026-12-25)
+
+- **v2.2 LongMemEval-S full500**: 370/500 = 74.00% (Wilson [69.98,77.65], 0 errors) vs old research harness v4 377/500 = 75.40%; paired old-only27/new-only20, exact McNemar p≈0.382 (not significant). single-session-user70/70 +2, temporal90/133 +2; preference11/30, assistant48/56, update68/78, multi-session83/133 each −2~−3. Report in lab workspace `full500_v22/FULL500_V22_REPORT.md`.
+
 ## Latest updates (2026-12-24)
 
 - **v2.2 full LoCoMo10 (2026-12-24)**: all 1,986 QA through v2.2 default MCP parity context → **1246/1986 = 62.74%**, Wilson [60.59%,64.84%], 0 errors. Cat1 31.2%, Cat2 69.8%, Cat3 36.5%, Cat4 73.0%, Cat5 63.9%; conversations 57.7–70.5%. 244/579 non-Cat5 errors are false abstentions; Cat5 abstain correct 256/259 while answering only 29/187. Report in lab workspace `locomo_v22_mcp_full/FULL1986_REPORT.md`.

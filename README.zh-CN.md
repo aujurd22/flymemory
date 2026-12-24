@@ -8,6 +8,10 @@
 
 FlyMemory 给编码智能体一个持久、自管理的记忆:你的每条消息由钩子自动捕获,按句切分入库、去重,并在之后的对话中把相关记忆注入回来——带时间戳和出处。过时的事实不会被删除,而是由调用方模型标记为 *superseded(已被取代)*:历史随时可查,当前状态保持干净。
 
+## 最新更新(2026-12-25)
+
+- **v2.2 LongMemEval-S full500**：370/500 = 74.00%（Wilson [69.98,77.65]，0 errors），旧research harness v4为377/500=75.40%；配对old-only27/new-only20，exact McNemar p≈0.382（不显著）。single-session-user70/70(+2)、temporal90/133(+2)；preference11/30、assistant48/56、update68/78、multi-session83/133各低2–3。报告见lab workspace `full500_v22/FULL500_V22_REPORT.md`。
+
 ## 最新更新(2026-12-24)
 
 - **v2.2 全套 LoCoMo10（2026-12-24）**：全部1,986 QA经v2.2默认MCP parity上下文 → **1246/1986 = 62.74%**，Wilson [60.59%,64.84%]，0 errors。Cat1 31.2%、Cat2 69.8%、Cat3 36.5%、Cat4 73.0%、Cat5 63.9%；对话间57.7–70.5%。Cat1–4的579个错误中244个是误弃答；Cat5弃答259题中256题判对，而不弃答187题仅29题判对。报告见lab workspace `locomo_v22_mcp_full/FULL1986_REPORT.md`。
