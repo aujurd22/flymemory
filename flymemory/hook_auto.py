@@ -265,7 +265,7 @@ def main():
         text = strip_recent(text)
         # 注入量按字符预算而不是固定条数（实测：top-5 40.0% / top-20 49.2% /
         # top-50 56.7%，见 docs/COMPARISON.md）。旧服务没有该工具时自动退回一行摘要。
-        budget_block = _budget_block(URL, prompt, os.environ.get("FLYMEMORY_INJECT_CHARS", "6000"))
+        budget_block = _budget_block(URL, prompt, os.environ.get("FLYMEMORY_INJECT_CHARS", "14000"))
         if budget_block:
             text = budget_block
         # 实测（2026-10-30，LongMemEval n=200）：只给指针 36.0%，塞 5 条全文 41.0%，

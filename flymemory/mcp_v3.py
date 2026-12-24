@@ -179,11 +179,16 @@ created before provenance tagging show app=legacy.
 def flymemory_remember(text: str, tags: str = "",
                        compartment: str = "", state_key: str = "",
                        state_value: str = "", app: str = "",
-                       chunk: bool = True,
+                       chunk: bool = True, timestamp: str = "",
+                       force_new: bool = False,
                        ctx: Context = None) -> str:
-    """Store a durable fact (declarative, third-person). Use state_key/state_value for current-value facts; chunk=False keeps a long composed note as one entry. Lessons: compartment='lessons' and start with trigger words. Never store credentials."""
+    """Store a durable fact (declarative, third-person). Use state_key/state_value for current-value facts; chunk=False keeps a long composed note as one entry. Optional timestamp (epoch/ISO) preserves original event time for imported history; force_new bypasses semantic dedup (needed when replaying historical dialogue). Lessons: compartment='lessons' and start with trigger words. Never store credentials."""
     with _mem_lock:
         mem = get_memory()
+        try:
+            _ts = parse_time(timestamp) if str(timestamp or "").strip() else None
+        except ValueError as ex:
+            return f"[REJECTED] invalid timestamp: {ex}"
         app_name = _resolve_app(app, ctx)
         tag_list = [t.strip() for t in tags.split(",") if t.strip()] if tags else []
         app_tag = f"app:{app_name}"
@@ -193,6 +198,7 @@ def flymemory_remember(text: str, tags: str = "",
             # One entry, whole text: a daily playbook or any deliberately composed
             # finding must not be shredded into one entry per sentence.
             single = mem.remember(text, tags=tag_list, source="model",
+                                  timestamp=_ts, force_new=bool(force_new),
                                   compartment=compartment or None,
                                   state_key=state_key or None,
                                   state_value=state_value or None)
@@ -205,6 +211,7 @@ def flymemory_remember(text: str, tags: str = "",
                       "novelty": single.get("novelty", 0.0)}
         else:
             result = mem.remember_text(text, tags=tag_list, source="model",
+                                   timestamp=_ts, force_new=bool(force_new),
                                    compartment=compartment or None,
                                    state_key=state_key or None,
                                    state_value=state_value or None)
@@ -570,12 +577,17 @@ def flymemory_wiki(query: str = "", limit: int = 40, compartment: str = "") -> s
 
 
 @mcp.tool()
-def flymemory_recall_block(query: str, budget_chars: int = 6000,
-                           per_entry_chars: int = 600, top_k: int = 25,
+def flymemory_recall_block(query: str, budget_chars: int = 14000,
+                           per_entry_chars: int = 900, top_k: int = 100,
                            include_parents: bool = True,
-                           parent_share: float = 0.4,
+                           parent_share: float = 0.30,
                            parent_window_s: float = 300.0,
                            parent_max_entries: int = 20,
+                           include_neighbors: bool = True,
+                           neighbor_share: float = 0.12,
+                           neighbor_hits: int = 2,
+                           neighbor_window: int = 2,
+                           neighbor_window_s: float = 5.0,
                            include_lineage: bool = True,
                            lineage_share: float = 0.2,
                            diversity: float = 0.2,
@@ -584,14 +596,15 @@ def flymemory_recall_block(query: str, budget_chars: int = 6000,
                            components_share: float = 0.15,
                            components_top_k: int = 6,
                            components_min_sim: float = 0.4) -> str:
-    """Budget-aware recall: top hits + supersession history + capture batches, packed to budget_chars. First line is top_sim. include_parents/include_lineage control the extra sections."""
-    from recall_block import (pack, group_by_batch, app_tag, diverse_order, group_of,
+    """Budget-aware recall: top hits + supersession history + capture batches + local neighbor chunks, packed to budget_chars. First line is top_sim. include_parents/include_neighbors/include_lineage control the extra sections."""
+    from recall_block import (pack, group_by_batch, batch_key, app_tag, diverse_order, group_of,
                               load_components, rank_components)
     with _mem_lock:
         mem = get_memory()
-        results = mem.recall(query, top_k=max(1, min(int(top_k), 50)))
+        results = mem.recall(query, top_k=max(1, min(int(top_k), 100)))
         if not results:
             return "top_sim=0.00\nNo matching memories."
+        raw_results = results
         best = results[0][1]
         if diversity or group_penalty:
             sims = [float(sim) for _entry, sim, _eff in results]
@@ -603,6 +616,28 @@ def flymemory_recall_block(query: str, budget_chars: int = 6000,
                                   group_penalty=group_penalty)
             results = [results[i] for i in order]
         used_ids = {entry.memory_id for entry, _sim, _eff in results}
+        neighbor_groups = []
+        if include_neighbors and results:
+            nwin = max(1.0, float(neighbor_window_s))
+            kw = max(0, int(neighbor_window))
+            seen_nb = set()
+            for hit_entry, hit_sim, _eff in raw_results[:max(1, int(neighbor_hits))]:
+                key = batch_key(app_tag(hit_entry), hit_entry.timestamp, window_s=nwin)
+                members = [m for m in mem.memories
+                           if m.superseded_by is None
+                           and batch_key(app_tag(m), m.timestamp, window_s=nwin) == key]
+                members.sort(key=lambda m: (m.timestamp, m.memory_id))
+                pos = next((i for i, m in enumerate(members) if m.memory_id == hit_entry.memory_id), None)
+                if pos is None:
+                    continue
+                chosen = members[max(0, pos - kw): min(len(members), pos + kw + 1)]
+                if len(chosen) < 2:
+                    continue
+                sig = tuple(m.memory_id for m in chosen)
+                if sig in seen_nb:
+                    continue
+                seen_nb.add(sig)
+                neighbor_groups.append((hit_entry, hit_sim, chosen))
         lineage_entries = []
         if include_lineage:
             reverse = {}
@@ -649,16 +684,16 @@ def flymemory_recall_block(query: str, budget_chars: int = 6000,
                 except Exception:
                     component_entries = []
         has_components = bool(component_entries)
+        has_neighbors = bool(neighbor_groups)
+        reserved_extra = ((neighbor_share if has_neighbors else 0.0)
+                          + (lineage_share if has_lineage else 0.0)
+                          + (components_share if has_components else 0.0))
         if include_parents:
             parent_budget = int(budget_chars * parent_share)
-            reserve = (parent_share + (lineage_share if has_lineage else 0.0)
-                       + (components_share if has_components else 0.0))
-            fine_budget = int(budget_chars * max(0.1, 1.0 - reserve))
+            fine_budget = int(budget_chars * max(0.1, 1.0 - parent_share - reserved_extra))
         else:
             parent_budget = 0
-            fine_budget = (budget_chars
-                           - (int(budget_chars * lineage_share) if has_lineage else 0)
-                           - (int(budget_chars * components_share) if has_components else 0))
+            fine_budget = int(budget_chars * max(0.1, 1.0 - reserved_extra))
         entries = []
         for entry, sim, _eff in results:
             topic = group_of(entry)
@@ -683,9 +718,16 @@ def flymemory_recall_block(query: str, budget_chars: int = 6000,
                 per_entry_chars=240,
                 header="[components: {taken} derived facts, {used} chars]")
             parts.append(comp_block)
+        if has_neighbors:
+            nb_budget = int(budget_chars * neighbor_share)
+            per_nb = max(240, nb_budget // max(1, len(neighbor_groups)))
+            for hit_entry, hit_sim, members in neighbor_groups:
+                body = "\n".join(f"#{m.memory_id}: {m.text}" for m in members)[:per_nb]
+                stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(hit_entry.timestamp or 0.0))
+                parts.append(f"[neighbors of hit #{hit_entry.memory_id} | batch={stamp} | sim={hit_sim:.2f}]\n{body}")
         if include_parents:
             window = max(1.0, float(parent_window_s))
-            batches = group_by_batch([(e, s) for e, s, _ in results],
+            batches = group_by_batch([(e, s) for e, s, _ in raw_results],
                                     window_s=window)
             for key, _sim in batches:
                 # A single 5-minute window often holds one entry on a quiet day, so
