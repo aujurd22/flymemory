@@ -10,6 +10,7 @@ FlyMemory 给编码智能体一个持久、自管理的记忆:你的每条消息
 
 ## 最新更新(2026-12-24)
 
+- **v2.0 真实 LoCoMo10 MCP pilot（2026-12-24）**：默认 raw 路径（remember sessions → recall_block → deepseek-v4.1-flash + LoCoMo judge）在与此前外测完全相同的 seed42 分层 100 QA 上得 **34/100 = 34.0%**（Wilson 95% [25.5%, 43.7%]；0 judge 错误）。旧 research harness 同题 62%；LoCoMo 没有结构化 state_key，因此 timeline resolver 未被触发。当前瓶颈是默认 raw 检索/上下文打包；机制端到端 48/48 通过。报告见 lab workspace `locomo_v2_mcp/LOCOMO_V2_MCP_REPORT.md`。
 - **v2.0 状态时间线 + 候选隔离区**：`flymemory.timeline` 从现有 state 字段重建类型化版本投影，解析 `current` / `initial` / `at_time` / `history`（`flymemory_state_resolve`、`flymemory_timeline_stats`，可选 `min_trust=U/T/A`）；`flymemory.candidates` 是 append-only JSONL 隔离区，用于低置信/未验证写入，提供 `flymemory_candidate_add/list/drop/promote`（审核转正后以 `source=auto`/信任 T 进入主库）。原有 23 个工具和 pickle 格式保持不变，MCP 服务共 29 个工具。本地合成研究显示：带门控的 current+history 槽保持 100%（append-all attention 约 60%），任意 at-time 需要完整版本链，90% 后续写入不可信时 trust-gated 当前更新仍 100%，无门控最后写覆盖降到 42%。这些是合成机制结果，不是真实基准增益声明；下方 LoCoMo 仍是泛化限制的校准参考。
 
 ## 最新更新(2026-12-23)
