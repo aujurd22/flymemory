@@ -180,7 +180,7 @@ def flymemory_remember(text: str, tags: str = "",
                        compartment: str = "", state_key: str = "",
                        state_value: str = "", app: str = "",
                        chunk: bool = True, timestamp: str = "",
-                       force_new: bool = False,
+                       force_new: bool = False, source: str = "model",
                        ctx: Context = None) -> str:
     """Store a durable fact (declarative, third-person). Use state_key/state_value for current-value facts; chunk=False keeps a long composed note as one entry. Optional timestamp (epoch/ISO) preserves original event time for imported history; force_new bypasses semantic dedup (needed when replaying historical dialogue). Lessons: compartment='lessons' and start with trigger words. Never store credentials."""
     with _mem_lock:
@@ -189,6 +189,9 @@ def flymemory_remember(text: str, tags: str = "",
             _ts = parse_time(timestamp) if str(timestamp or "").strip() else None
         except ValueError as ex:
             return f"[REJECTED] invalid timestamp: {ex}"
+        _src = str(source or "model").strip().lower()
+        if _src not in ("model", "auto", "import"):
+            return "[REJECTED] source must be model, auto or import"
         app_name = _resolve_app(app, ctx)
         tag_list = [t.strip() for t in tags.split(",") if t.strip()] if tags else []
         app_tag = f"app:{app_name}"
@@ -197,7 +200,7 @@ def flymemory_remember(text: str, tags: str = "",
         if not chunk:
             # One entry, whole text: a daily playbook or any deliberately composed
             # finding must not be shredded into one entry per sentence.
-            single = mem.remember(text, tags=tag_list, source="model",
+            single = mem.remember(text, tags=tag_list, source=_src,
                                   timestamp=_ts, force_new=bool(force_new),
                                   compartment=compartment or None,
                                   state_key=state_key or None,
@@ -210,7 +213,7 @@ def flymemory_remember(text: str, tags: str = "",
                       "reason": single.get("reason", ""),
                       "novelty": single.get("novelty", 0.0)}
         else:
-            result = mem.remember_text(text, tags=tag_list, source="model",
+            result = mem.remember_text(text, tags=tag_list, source=_src,
                                    timestamp=_ts, force_new=bool(force_new),
                                    compartment=compartment or None,
                                    state_key=state_key or None,
@@ -578,7 +581,7 @@ def flymemory_wiki(query: str = "", limit: int = 40, compartment: str = "") -> s
 
 @mcp.tool()
 def flymemory_recall_block(query: str, budget_chars: int = 14000,
-                           per_entry_chars: int = 900, top_k: int = 100,
+                           per_entry_chars: int = 900, top_k: int = 50,
                            include_parents: bool = True,
                            parent_share: float = 0.30,
                            parent_window_s: float = 300.0,
@@ -588,6 +591,7 @@ def flymemory_recall_block(query: str, budget_chars: int = 14000,
                            neighbor_hits: int = 2,
                            neighbor_window: int = 2,
                            neighbor_window_s: float = 5.0,
+                           parity_format: bool = True,
                            include_lineage: bool = True,
                            lineage_share: float = 0.2,
                            diversity: float = 0.2,
@@ -606,6 +610,58 @@ def flymemory_recall_block(query: str, budget_chars: int = 14000,
             return "top_sim=0.00\nNo matching memories."
         raw_results = results
         best = results[0][1]
+        if parity_format:
+            # Explicit compatibility profile matching the research read context:
+            # dated fine labels -> 3 session parents (first 1500 chars) -> 2 local
+            # +-2 chunk neighbors (last 1100 chars), no diversity reordering.
+            from recall_block import batch_key as _bk
+            def _date_label(ts):
+                s = time.strftime("%I:%M %p on %d %B, %Y", time.localtime(float(ts or 0)))
+                s = s.replace(" AM", " am").replace(" PM", " pm")
+                import re as _re
+                s = _re.sub(r"(?<= on )0(\d)", r"\1", s)
+                return s
+            _ents = []
+            def _entry_label(_e):
+                _m = re.match(r"^\[([^\]]+)\]", str(getattr(_e, "text", "") or ""))
+                _orig = _m.group(1) if _m and re.search(r"\d{4}|[A-Za-z]{3}", _m.group(1)) else ""
+                return _orig or _date_label(_e.timestamp)
+            for _e, _sim, _eff in raw_results[:max(1, int(top_k))]:
+                _ents.append((f"[#{_e.memory_id} | {_sim:.2f} | {_entry_label(_e)}]", _e.text))
+            _scale = max(0.1, min(1.0, float(budget_chars) / 13000.0))
+            _fine_budget = max(400, int(5900 * _scale))
+            _parent_chars = max(200, int(1500 * _scale))
+            _neighbor_chars = max(200, int(1100 * _scale))
+            _fine_block, _ = pack(_ents, budget_chars=_fine_budget, per_entry_chars=900)
+            _parts = [f"top_sim={best:.2f}", "Memory (sentence-level hits):\n" + _fine_block]
+            _batches = group_by_batch([(e, s) for e, s, _ in raw_results], window_s=max(1.0, float(parent_window_s)), parents=3)
+            _pblocks = []
+            for _key, _sim in _batches:
+                _mem = [m for m in mem.memories if m.superseded_by is None
+                        and _bk(app_tag(m), m.timestamp, window_s=max(1.0, float(parent_window_s))) == _key]
+                _mem.sort(key=lambda m: (m.timestamp, m.memory_id))
+                if len(_mem) < 1:
+                    continue
+                _body = "\n".join(re.sub(r"^\[[^\]]+\]\s*", "", m.text) for m in _mem)
+                _stamp = time.strftime("%I:%M %p on %d %B, %Y", time.localtime(float(_mem[0].timestamp or 0))).replace(" AM", " am").replace(" PM", " pm")
+                _pblocks.append(f"[session {_stamp}]\n" + _body[:_parent_chars])
+            if _pblocks:
+                _parts.append("Sessions those hits came from (wider context):\n" + "\n\n".join(_pblocks))
+            _nblocks = []
+            for _hit, _sim, _eff in raw_results[:max(1, int(neighbor_hits))]:
+                _key = _bk(app_tag(_hit), _hit.timestamp, window_s=max(1.0, float(neighbor_window_s)))
+                _mem = [m for m in mem.memories if m.superseded_by is None
+                        and _bk(app_tag(m), m.timestamp, window_s=max(1.0, float(neighbor_window_s))) == _key]
+                _mem.sort(key=lambda m: (m.timestamp, m.memory_id))
+                _pos = next((i for i, m in enumerate(_mem) if m.memory_id == _hit.memory_id), None)
+                if _pos is None:
+                    continue
+                _kw = max(0, int(neighbor_window))
+                _body = "\n".join(m.text for m in _mem[max(0, _pos - _kw):min(len(_mem), _pos + _kw + 1)])[:_neighbor_chars]
+                _nblocks.append(f"[neighbors of hit #{_hit.memory_id} | sim={_sim:.2f}]\n" + _body)
+            if _nblocks:
+                _parts.append("Neighboring chunks around top hits:\n" + "\n\n".join(_nblocks))
+            return "\n".join(_parts)
         if diversity or group_penalty:
             sims = [float(sim) for _entry, sim, _eff in results]
             embeddings = [getattr(entry, "embedding", None)
