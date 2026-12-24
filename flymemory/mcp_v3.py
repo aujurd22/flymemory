@@ -50,6 +50,15 @@ try:
     from flymemory.v3 import SmartMemory, load, save, _get_model, _contains_credential, _embed  # noqa: F401
 except ImportError:  # 无 PYTHONPATH、以脚本方式直接运行时
     from v3 import SmartMemory, load, save, _get_model, _contains_credential, _embed  # noqa: F401
+try:
+    from flymemory.timeline import build_state_timeline, resolve_state, timeline_stats, parse_time, filter_trust
+    from flymemory.candidates import CandidateStore
+except ImportError:
+    from timeline import build_state_timeline, resolve_state, timeline_stats, parse_time, filter_trust
+    from candidates import CandidateStore
+
+CANDIDATES_PATH = os.path.splitext(os.path.join(os.path.dirname(__file__), "flymemory_v3.pkl"))[0] + ".candidates.jsonl"
+_candidates = CandidateStore(CANDIDATES_PATH)
 
 DB_PATH = os.path.join(os.path.dirname(__file__), "flymemory_v3.pkl")
 
@@ -741,6 +750,132 @@ def flymemory_state_history(state_key: str) -> str:
             out.append(f"  [{_age_str(m.valid_from or m.timestamp)} | "
                        f"{tag}] {m.text[:90]}")
         return "\n".join(out)
+
+
+def _fmt_epoch(ts):
+    if ts is None:
+        return "now"
+    try:
+        return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(ts)))
+    except Exception:
+        return str(ts)
+
+
+@mcp.tool()
+def flymemory_state_resolve(state_key: str, mode: str = "current", at_time: str = "",
+                            min_trust: str = "A") -> str:
+    """Resolve a state_key's version timeline: current/initial/at_time/history (optionally trust floor U/T/A)."""
+    with _mem_lock:
+        mem = get_memory()
+        try:
+            tline = build_state_timeline(mem.memories)
+            mode_l = str(mode or "current").lower()
+            tm = parse_time(at_time) if str(at_time or "").strip() else None
+            result = resolve_state(tline, state_key, mode_l, tm, min_trust)
+        except ValueError as e:
+            return f"[REJECTED] {e}"
+    suffix = f" at_time={at_time}" if mode_l == "at_time" else ""
+    if not result:
+        return f"No state version for key [{state_key}] ({mode_l}{suffix}, min_trust={str(min_trust).upper()})."
+    if mode_l == "history":
+        out = [f"STATE TIMELINE: {state_key} ({len(result)} versions, min_trust={str(min_trust).upper()})"]
+        for r in result:
+            out.append(f"  {_fmt_epoch(r['valid_from'])} -> {_fmt_epoch(r['valid_to'])} | "
+                       f"trust={r['trust']} | memory #{r['memory_id']} | source={r['source']} | {r['value']}")
+        return "\n".join(out)
+    r = result
+    return (f"[{state_key}] {mode_l.upper()}{suffix}: {r['value']} "
+            f"(memory #{r['memory_id']}, trust={r['trust']}, source={r['source']}, "
+            f"valid_from={_fmt_epoch(r['valid_from'])}, valid_to={_fmt_epoch(r['valid_to'])})")
+
+
+@mcp.tool()
+def flymemory_timeline_stats() -> str:
+    """Summarize state-version timeline: keys, versions, trust split, overlaps/gaps."""
+    with _mem_lock:
+        mem = get_memory()
+        st = timeline_stats(build_state_timeline(mem.memories))
+    tr = st["trust"]
+    return (f"STATE TIMELINE STATS: keys={st['keys']} versions={st['versions']} "
+            f"max_versions/key={st['max_versions_per_key']} trust(U/T/A)={tr.get('U',0)}/{tr.get('T',0)}/{tr.get('A',0)} "
+            f"overlaps={st['overlaps']} gaps={st['gaps']}")
+
+
+@mcp.tool()
+def flymemory_candidate_add(text: str, tags: str = "", state_key: str = "",
+                            reason: str = "low confidence / unverified", app: str = "",
+                            ctx: Context = None) -> str:
+    """Put uncertain/unverified memory in the append-only quarantine (never recalled until promoted)."""
+    if not str(text or "").strip():
+        return "[REJECTED] empty candidate text"
+    if _contains_credential(text):
+        return "[REJECTED] credential-like content never enters candidates"
+    with _mem_lock:
+        tag_list = [x.strip() for x in tags.split(",") if x.strip()] if tags else []
+        try:
+            app_name = _resolve_app(app, ctx)
+            tag = f"app:{app_name}"
+            if tag not in tag_list:
+                tag_list.append(tag)
+        except Exception:
+            pass
+        rec = _candidates.add(text, tags=tag_list, state_key=state_key, reason=reason)
+        return f"[CANDIDATE {rec['id']} | tags={','.join(tag_list) or '-'}] {str(text)[:80]}"
+
+
+@mcp.tool()
+def flymemory_candidate_list(limit: int = 50, include_closed: bool = False) -> str:
+    """List quarantine candidates (append-only; optional closed/promoted/dropped)."""
+    rows = _candidates.list(limit=limit, include_closed=include_closed)
+    if not rows:
+        return "No candidate memories."
+    out = [f"CANDIDATE MEMORIES: {len(rows)} (include_closed={include_closed})"]
+    for r in rows:
+        sk = f" | key={r['state_key']}" if r.get("state_key") else ""
+        mid = f" | memory #{r['memory_id']}" if r.get("memory_id") is not None else ""
+        out.append(f"  [{r['id']} | {r.get('status','candidate')}{mid} | {_age_str(r.get('created_at', 0))}"
+                   f"{sk}] {str(r.get('text',''))[:90]} ({r.get('reason','')})")
+    return "\n".join(out)
+
+
+@mcp.tool()
+def flymemory_candidate_drop(candidate_id: str, reason: str = "dropped") -> str:
+    """Close a quarantine candidate as dropped (append-only audit)."""
+    cur = _candidates.get(candidate_id)
+    if cur is None:
+        return f"candidate {candidate_id} not found"
+    if cur.get("status") != "candidate":
+        return f"[REJECTED] candidate {candidate_id} is already {cur.get('status')}"
+    _candidates.close(candidate_id, "dropped", reason=reason)
+    return f"[CANDIDATE DROPPED] {candidate_id}"
+
+
+@mcp.tool()
+def flymemory_candidate_promote(candidate_id: str, tags: str = "") -> str:
+    """Promote a quarantine candidate into main memory (source=auto/T), keeping audit."""
+    with _mem_lock:
+        cur = _candidates.get(candidate_id)
+        if cur is None:
+            return f"candidate {candidate_id} not found"
+        if cur.get("status") != "candidate":
+            return f"[REJECTED] candidate {candidate_id} is already {cur.get('status')}"
+        text = str(cur.get("text", ""))
+        if not text.strip():
+            return "[REJECTED] empty candidate"
+        if _contains_credential(text):
+            return "[REJECTED] credential-like content never enters the library"
+        mem = get_memory()
+        all_tags = list(cur.get("tags") or [])
+        all_tags.extend(x.strip() for x in tags.split(",") if x.strip())
+        all_tags = list(dict.fromkeys(all_tags + ["candidate-promoted"]))
+        res = mem.remember_text(text, tags=all_tags, source="auto",
+                                state_key=cur.get("state_key") or None,
+                                state_value=None if not cur.get("state_key") else text)
+        ids = res.get("memory_ids") or ([res["memory_id"]] if res.get("memory_id") is not None else [])
+        mid = ids[0] if ids else None
+        _candidates.close(candidate_id, "promoted", reason="reviewed", memory_id=mid)
+        save_memory()
+    return f"[CANDIDATE PROMOTED] {candidate_id} -> memory #{mid} (source=auto/T) {text[:70]}"
 
 
 @mcp.tool()

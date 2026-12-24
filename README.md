@@ -8,6 +8,10 @@
 
 FlyMemory gives a coding agent a persistent, self-managed memory: every user message is captured by a hook, stored as per-sentence chunks, deduplicated, and recalled into later conversations with age and provenance stamps. Stale facts are not deleted — the calling model marks them *superseded*, so history stays queryable while current state stays clean.
 
+## Latest updates (2026-12-24)
+
+- **v2.0 state timeline + quarantine**: `flymemory.timeline` builds a rebuildable typed projection of state versions (`state_key/state_value/valid_from/valid_to/source/trust`) and resolves `current` / `initial` / `at_time` / `history` (`flymemory_state_resolve`, `flymemory_timeline_stats`, optional `min_trust=U/T/A`). `flymemory.candidates` is an append-only JSONL quarantine for low-confidence/unverified writes, exposed via `flymemory_candidate_add/list/drop/promote` (promotion enters the main library with `source=auto`, trust T). Existing 23 tools and the pickle format are unchanged; the MCP server now exposes 29 tools. The local synthetic study found gated current+history slots stayed at 100% where append-all attention was ~60%, full version chain was needed for at-time queries, and trust-gated current updates stayed at 100% with 90% untrusted later writes vs 42% for un-gated last-write-wins. Those are synthetic mechanism results, not a real-benchmark gain claim; the LoCoMo result below remains the external generalization caveat.
+
 ## Latest updates (2026-12-23)
 
 - **Trust boundary `U > T > A`**: hook/user-captured entries (U) cannot be silently rewritten, superseded, or lose a `state_key` to assistant/model notes (A); auto/import are T. `dream` merge/cluster skip pairs/groups involving higher-trust memories. Synthetic attack experiment: 3/3 succeeded before, 0/3 after, while legitimate user updates of model entries still pass (`tests/trust_ring_test.py`).

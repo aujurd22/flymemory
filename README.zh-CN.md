@@ -8,6 +8,10 @@
 
 FlyMemory 给编码智能体一个持久、自管理的记忆:你的每条消息由钩子自动捕获,按句切分入库、去重,并在之后的对话中把相关记忆注入回来——带时间戳和出处。过时的事实不会被删除,而是由调用方模型标记为 *superseded(已被取代)*:历史随时可查,当前状态保持干净。
 
+## 最新更新(2026-12-24)
+
+- **v2.0 状态时间线 + 候选隔离区**：`flymemory.timeline` 从现有 state 字段重建类型化版本投影，解析 `current` / `initial` / `at_time` / `history`（`flymemory_state_resolve`、`flymemory_timeline_stats`，可选 `min_trust=U/T/A`）；`flymemory.candidates` 是 append-only JSONL 隔离区，用于低置信/未验证写入，提供 `flymemory_candidate_add/list/drop/promote`（审核转正后以 `source=auto`/信任 T 进入主库）。原有 23 个工具和 pickle 格式保持不变，MCP 服务共 29 个工具。本地合成研究显示：带门控的 current+history 槽保持 100%（append-all attention 约 60%），任意 at-time 需要完整版本链，90% 后续写入不可信时 trust-gated 当前更新仍 100%，无门控最后写覆盖降到 42%。这些是合成机制结果，不是真实基准增益声明；下方 LoCoMo 仍是泛化限制的校准参考。
+
 ## 最新更新(2026-12-23)
 
 - **信任边界 `U > T > A`**:用户/hook 捕获条目(U)不会被模型/助手条目(A)静默改写、直接 supersede 或抢占 `state_key`;auto/import 为 T。`dream` 的 merge/cluster 遇到包含高信任条目的候选对/组会跳过。合成攻击实验改动前 3/3 成功、改动后 0/3，而用户更新模型旧条目的合法路径仍通过(`tests/trust_ring_test.py`)。
