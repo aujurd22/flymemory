@@ -10,6 +10,7 @@ FlyMemory gives a coding agent a persistent, self-managed memory: every user mes
 
 ## Latest updates (2026-12-25)
 
+- **v2.3 semantic advice gate + advice protocol (2026-12-25)**: separate one-word semantic intent gate (not keyword routing) + extract-user-context→advice; LongMemEval-S full500 **385/500=77.00%** Wilson [73.11,80.47] vs base370/old377; preference 11/30→25/30; gate TP29/30 FP3/470. LoCoMo full1986 **1249/1986=62.89%** (base1246, gate17, fixed3/regressed0). Report lab workspace `full500_v22/V23_ADVICE_REPORT.md`. Prompt gate integrated into plugin EXTRACT_PROTOCOL; measured protocol used separate gate, so not a guarantee of every default single-pass call (caveat).
 - **v2.2 LongMemEval-S full500**: 370/500 = 74.00% (Wilson [69.98,77.65], 0 errors) vs old research harness v4 377/500 = 75.40%; paired old-only27/new-only20, exact McNemar p≈0.382 (not significant). single-session-user70/70 +2, temporal90/133 +2; preference11/30, assistant48/56, update68/78, multi-session83/133 each −2~−3. Report in lab workspace `full500_v22/FULL500_V22_REPORT.md`.
 
 ## Latest updates (2026-12-24)

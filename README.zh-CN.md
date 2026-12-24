@@ -10,6 +10,7 @@ FlyMemory 给编码智能体一个持久、自管理的记忆:你的每条消息
 
 ## 最新更新(2026-12-25)
 
+- **v2.3 语义建议门控+Advice协议（2026-12-25）**：独立的一次单词语义门控（非关键词）+用户上下文抽取→建议；LongMemEval-S full500 **385/500=77.00%** Wilson [73.11,80.47]，基线370/旧377；preference 11/30→25/30；gate TP29/30 FP3/470。LoCoMo full1986 **1249/1986=62.89%**（基线1246，gate17，修好3/回退0）。报告见lab workspace `full500_v22/V23_ADVICE_REPORT.md`。插件EXTRACT_PROTOCOL已加入语义门控；测量时用了独立gate，不能保证默认单次调用完全同分。
 - **v2.2 LongMemEval-S full500**：370/500 = 74.00%（Wilson [69.98,77.65]，0 errors），旧research harness v4为377/500=75.40%；配对old-only27/new-only20，exact McNemar p≈0.382（不显著）。single-session-user70/70(+2)、temporal90/133(+2)；preference11/30、assistant48/56、update68/78、multi-session83/133各低2–3。报告见lab workspace `full500_v22/FULL500_V22_REPORT.md`。
 
 ## 最新更新(2026-12-24)
